@@ -38,9 +38,6 @@ function EventCard({ event, variant, onDelete }: { event: any; variant: 'live' |
           colors={['transparent', 'rgba(0,0,0,0.6)']}
           style={StyleSheet.absoluteFill}
         />
-        <View style={styles.tagBadge}>
-          <Text style={styles.tagText}>{event.tag}</Text>
-        </View>
         {isLive && (
           <View style={styles.liveBadgeFloating}>
             <View style={styles.pulseDot} />
@@ -381,20 +378,6 @@ function getStyles(colors: any) {
     cardImage: {
       width: '100%',
       height: '100%',
-    },
-    tagBadge: {
-      position: 'absolute',
-      top: 12,
-      left: 12,
-      backgroundColor: 'rgba(0,0,0,0.6)',
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: 6,
-    },
-    tagText: {
-      color: '#FFFFFF',
-      fontSize: 9,
-      fontWeight: '800',
     },
     liveBadgeFloating: {
       position: 'absolute',

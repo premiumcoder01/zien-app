@@ -640,9 +640,17 @@ export interface RegisterMobileIosRequest {
   phone: string;
   password: string;
   license_number?: string;
-  primary_market: string;
+  primary_market?: string;
   team_name?: string;
   team_logo_url?: string;
+  device_token?: string;
+  apple_purchase?: {
+    productId: string;
+    transactionId: string;
+    originalTransactionId?: string;
+    transactionReceipt?: string;
+    transactionDate?: number;
+  };
 }
 
 export const registerMobileIos = async (payload: RegisterMobileIosRequest): Promise<LoginResponse> => {

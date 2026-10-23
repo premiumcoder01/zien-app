@@ -116,6 +116,11 @@ export const getOpenHouseById = async (token: string, id: number | string): Prom
 };
 
 export const updateOpenHouse = async (token: string, id: number | string, payload: any): Promise<any> => {
+  console.log('\n================== [API REQUEST: PUT OPEN HOUSE] ==================');
+  console.log('URL:', `${API_BASE_URL}/solo/open-houses/${id}`);
+  console.log('Payload:', JSON.stringify(payload, null, 2));
+  console.log('===================================================================\n');
+
   const response = await fetch(`${API_BASE_URL}/solo/open-houses/${id}`, {
     method: 'PUT',
     headers: {
@@ -135,6 +140,11 @@ export const updateOpenHouse = async (token: string, id: number | string, payloa
       throw new Error(`Failed to update open house (${response.status})`);
     }
   }
+
+  console.log('\n================== [API RESPONSE: PUT OPEN HOUSE] ==================');
+  console.log('Status:', response.status);
+  console.log('Response Body:', JSON.stringify(json, null, 2));
+  console.log('====================================================================\n');
 
   if (!response.ok) {
     throw new Error(json.message || 'Failed to update open house');

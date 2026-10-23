@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 
-const CARD_PROFILE_URL = 'https://zien.codesmile.in/card/card-default-01/';
+const CARD_PROFILE_URL = 'https://zien.ai/card/card-default-01/';
 
 
 
@@ -445,9 +445,18 @@ export function ProfileCard({
           </Pressable>
           <Text style={[styles.backTitle, { color: (isClassic || isLuxury) ? '#FFFFFF' : activeAccent }, headingFont ? { fontFamily: headingFont } : undefined]}>Scan to Connect</Text>
           <Text style={[styles.backSub, (isClassic || isLuxury) && styles.backSubClassic, bodyFont ? { fontFamily: bodyFont } : undefined]}>Instant access to your profile.</Text>
-          <View style={[styles.backQr, (isClassic || isLuxury) && styles.backQrClassic]}>
+          <Pressable
+            style={[styles.backQr, (isClassic || isLuxury) && styles.backQrClassic]}
+            onPress={() => {
+              if (cardUrl) {
+                Linking.openURL(cardUrl).catch((err) => console.log('Failed to open card URL:', err));
+              }
+            }}
+            accessibilityRole="link"
+            accessibilityLabel="Open card profile in browser"
+          >
             <QRCode value={cardUrl} size={200} color={accentColor} backgroundColor="#FFFFFF" />
-          </View>
+          </Pressable>
         </View>
       </Animated.View>
     </View>

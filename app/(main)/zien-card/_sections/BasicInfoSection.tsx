@@ -1,6 +1,6 @@
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
-import { DigitalCard, updateDigitalCard, uploadCardAsset } from '@/services/digitalCardService';
+import { DigitalCard, getCardProfileUrl, updateDigitalCard, uploadCardAsset } from '@/services/digitalCardService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useRef, useState } from 'react';
@@ -101,7 +101,7 @@ export function BasicInfoSection({ onSectionChange, activeCard, refetch, saveTri
   const styles = getStyles(colors);
 
   const insets = useSafeAreaInsets();
-  const profileUrl = activeCard ? `https://staging.zien.ai/card/${activeCard.id}` : undefined;
+  const profileUrl = getCardProfileUrl(activeCard) || undefined;
   const [activeTab, setActiveTab] = useState<FormTab>('personal');
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);

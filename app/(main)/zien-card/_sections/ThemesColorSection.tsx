@@ -1,5 +1,5 @@
 import { useAppTheme } from '@/context/ThemeContext';
-import { DigitalCard, updateDigitalCard } from '@/services/digitalCardService';
+import { DigitalCard, getCardProfileUrl, updateDigitalCard } from '@/services/digitalCardService';
 import { Inter_800ExtraBold, useFonts } from '@expo-google-fonts/inter';
 import { Lato_700Bold } from '@expo-google-fonts/lato';
 import { PlayfairDisplay_700Bold } from '@expo-google-fonts/playfair-display';
@@ -111,7 +111,7 @@ export function ThemesColorSection({
   const [selectedFontLabel, setSelectedFontLabel] = useState<SelectedFontLabel>(getFontLabel(activeCard?.font ?? undefined));
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const profileUrl = activeCard ? `https://staging.zien.ai/card/${activeCard.id}` : undefined;
+  const profileUrl = getCardProfileUrl(activeCard) || undefined;
 
   const [fontsLoaded] = useFonts({
     Inter_800ExtraBold,

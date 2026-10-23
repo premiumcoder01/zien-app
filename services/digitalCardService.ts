@@ -42,6 +42,20 @@ export interface CardAnalytics {
   monthly: { month: string; event_type: string; count: string | number }[];
 }
 
+/**
+ * Resolves the public web URL for a digital card.
+ * Prioritizes the slug-based card_url returned by the backend API.
+ * Falls back to https://zien.ai/card/{id} if card_url is missing.
+ */
+export const getCardProfileUrl = (card?: DigitalCard | null): string => {
+  if (!card) return '';
+  if (card.card_url && typeof card.card_url === 'string' && card.card_url.trim().length > 0) {
+    const trimmed = card.card_url.trim();
+    return trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
+  }
+  return card.id ? `https://zien.ai/card/${card.id}` : '';
+};
+
 export const getDigitalCards = async (accessToken: string): Promise<DigitalCard[]> => {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -59,6 +73,11 @@ export const getDigitalCards = async (accessToken: string): Promise<DigitalCard[
 
     const data = await response.json().catch(() => ([]));
 
+    console.log('\n================== [API RESPONSE: GET DIGITAL CARDS] ==================');
+    console.log('Status:', response.status);
+    console.log('Response Body:', JSON.stringify(data, null, 2));
+    console.log('=======================================================================\n');
+
     if (!response.ok) {
       throw new Error(data.message || `Server error: ${response.status} ${response.statusText}`);
     }
@@ -66,6 +85,7 @@ export const getDigitalCards = async (accessToken: string): Promise<DigitalCard[
     // Ensure it returns an array
     return Array.isArray(data) ? data : (data.cards || []);
   } catch (error: unknown) {
+    console.error(' [GET DIGITAL CARDS ERROR]:', error);
     if (error instanceof Error && error.name === 'AbortError') {
       throw new Error('Request timed out. Please check your connection and try again.');
     }
@@ -306,12 +326,18 @@ export const getLeadEnquiries = async (accessToken: string): Promise<LeadEnquiry
 
     const data = await response.json().catch(() => ([]));
 
+    console.log('\n================== [API RESPONSE: GET LEAD ENQUIRIES] ==================');
+    console.log('Status:', response.status);
+    console.log('Response Body:', JSON.stringify(data, null, 2));
+    console.log('========================================================================\n');
+
     if (!response.ok) {
       throw new Error(data.message || `Server error: ${response.status}`);
     }
 
     return Array.isArray(data) ? data : [];
   } catch (error: unknown) {
+    console.error(' [GET LEAD ENQUIRIES ERROR]:', error);
     if (error instanceof Error && error.name === 'AbortError') {
       throw new Error('Lead enquiries request timed out.');
     }

@@ -1,4 +1,10 @@
 import { Platform } from 'react-native';
+import {
+  fetchAppleSubscriptions,
+  getAddonSku,
+  getCachedAppleSubscriptions,
+  getPlanSku,
+} from './appleIapService';
 
 const API_BASE_URL = 'https://api.zien.ai/api';
 const CHECKOUT_API_URL = 'https://api.zien.ai/api';
@@ -10,7 +16,27 @@ export interface Price {
   interval_count: number;
   price: string;
   currency: string;
+  localizedPrice?: string;
+  apple_product_id?: string;
 }
+
+export const getCurrencySymbol = (currencyCode?: string, localizedPrice?: string): string => {
+  if (!currencyCode && !localizedPrice) return '$';
+  const code = (currencyCode || '').toUpperCase();
+  if (code === 'USD') return '$';
+  if (code === 'EUR') return '€';
+  if (code === 'GBP') return '£';
+  if (code === 'INR') return '₹';
+  if (code === 'CAD') return 'CA$';
+  if (code === 'AUD') return 'AU$';
+  if (code === 'JPY') return '¥';
+
+  if (localizedPrice) {
+    const symbolMatch = localizedPrice.replace(/[\d\s.,]/g, '');
+    if (symbolMatch) return symbolMatch;
+  }
+  return '$';
+};
 
 export interface Addon {
   id: number;
@@ -103,30 +129,61 @@ const fetchAllPlans = async (): Promise<PlansResponse> => {
     const data: PlansResponse = await response.json();
 
     if (Platform.OS === 'ios' && data?.plans) {
+      let appleSubs: Record<string, any> = getCachedAppleSubscriptions();
+      if (!appleSubs || Object.keys(appleSubs).length === 0) {
+        try {
+          appleSubs = await fetchAppleSubscriptions();
+        } catch (e) {
+          console.warn('[Plans] Could not fetch Apple IAP subscriptions:', e);
+        }
+      }
+
       return {
         ...data,
         plans: data.plans.map(plan => {
           const isTeam = (plan.slug || '').toLowerCase().includes('team');
           const updatedPrices = plan.prices.map(price => {
             const isAnnually = price.billing_interval === 'annually' || price.billing_interval === 'yearly';
-            const newPrice = isTeam 
+            const sku = price.apple_product_id || getPlanSku(plan.slug, isAnnually ? 'annually' : 'monthly');
+            const appleProduct = appleSubs?.[sku];
+
+            // Default fallback if Apple StoreKit hasn't returned live price yet (or offline / simulator)
+            const fallbackPrice = isTeam 
               ? (isAnnually ? '2999.99' : '299.99')
               : (isAnnually ? '599.99' : '59.99');
+
+            const dynamicPrice = appleProduct?.price ? String(appleProduct.price) : fallbackPrice;
+            const currency = appleProduct?.currency || price.currency || 'usd';
+            const localizedPrice = appleProduct?.localizedPrice;
+
             return {
               ...price,
-              price: newPrice,
-              total_price: newPrice,
+              price: dynamicPrice,
+              total_price: dynamicPrice,
+              currency,
+              localizedPrice,
+              apple_product_id: price.apple_product_id || sku,
             };
           });
 
           const updatedAddons = (plan.addons || []).map(addon => {
             const newAddonPrices = addon.prices.map(ap => {
               const isAnnually = ap.billing_interval === 'annually' || ap.billing_interval === 'yearly';
-              const newPrice = isAnnually ? '179.99' : '14.99';
+              const addonSku = (ap as any).apple_product_id || getAddonSku(addon.slug, isAnnually ? 'annually' : 'monthly');
+              const appleProduct = addonSku ? appleSubs?.[addonSku] : null;
+
+              const fallbackPrice = isAnnually ? '179.99' : '14.99';
+              const dynamicPrice = appleProduct?.price ? String(appleProduct.price) : fallbackPrice;
+              const currency = appleProduct?.currency || ap.currency || 'usd';
+              const localizedPrice = appleProduct?.localizedPrice;
+
               return {
                 ...ap,
-                price: newPrice,
-                total_price: newPrice,
+                price: dynamicPrice,
+                total_price: dynamicPrice,
+                currency,
+                localizedPrice,
+                apple_product_id: (ap as any).apple_product_id || addonSku || undefined,
               };
             });
             return {

@@ -67,6 +67,35 @@ export const getAddonSku = (addonSlug: string, duration: 'monthly' | 'annually' 
 };
 
 let isIapInitialized = false;
+let cachedAppleSubscriptions: Record<string, RNIap.Subscription> = {};
+
+export const fetchAppleSubscriptions = async (): Promise<Record<string, RNIap.Subscription>> => {
+  if (Platform.OS !== 'ios') return {};
+
+  try {
+    await RNIap.initConnection();
+    console.log('[Apple StoreKit] Fetching dynamic subscription prices from Apple for SKUs:', ALL_SUBSCRIPTION_SKUS);
+    const subs = await RNIap.getSubscriptions({ skus: ALL_SUBSCRIPTION_SKUS });
+    if (subs && subs.length > 0) {
+      const map: Record<string, RNIap.Subscription> = {};
+      subs.forEach((sub: any) => {
+        if (sub.productId) {
+          map[sub.productId] = sub;
+        }
+      });
+      cachedAppleSubscriptions = map;
+      console.log(`[Apple StoreKit] Successfully loaded ${subs.length} dynamic prices from Apple:`, subs.map((s: any) => `${s.productId}: ${s.localizedPrice || s.price}`));
+      return map;
+    }
+  } catch (error) {
+    console.warn('[Apple StoreKit] Error fetching dynamic subscriptions from Apple:', error);
+  }
+  return cachedAppleSubscriptions;
+};
+
+export const getCachedAppleSubscriptions = (): Record<string, RNIap.Subscription> => {
+  return cachedAppleSubscriptions;
+};
 
 export const initAppleIap = async (): Promise<boolean> => {
   if (Platform.OS !== 'ios') return false;
@@ -86,14 +115,11 @@ export const initAppleIap = async (): Promise<boolean> => {
     }
 
     // Pre-fetch all subscription items so react-native-iap validProducts cache is warm
-    if (Device.isDevice) {
-      try {
-        console.log('[Apple StoreKit] Pre-fetching all subscription SKUs from Apple...');
-        const subs = await RNIap.getSubscriptions({ skus: ALL_SUBSCRIPTION_SKUS });
-        console.log(`[Apple StoreKit] Successfully pre-loaded ${subs?.length || 0} subscriptions from Apple servers.`);
-      } catch (fetchErr) {
-        console.warn('[Apple StoreKit] Prefetch warning:', fetchErr);
-      }
+    try {
+      console.log('[Apple StoreKit] Pre-fetching all subscription SKUs from Apple...');
+      await fetchAppleSubscriptions();
+    } catch (fetchErr) {
+      console.warn('[Apple StoreKit] Prefetch warning:', fetchErr);
     }
 
     return isIapInitialized;
@@ -117,6 +143,7 @@ export const endAppleIap = async (): Promise<void> => {
 export interface ApplePurchaseResponse {
   productId: string;
   transactionId: string;
+  originalTransactionId?: string;
   transactionReceipt?: string;
   transactionDate: number;
 }
@@ -148,6 +175,7 @@ export const purchaseAppleSubscription = async (sku: string): Promise<ApplePurch
     return {
       productId: sku,
       transactionId: simulatorTransactionId,
+      originalTransactionId: simulatorTransactionId,
       transactionReceipt: 'simulator_receipt_token',
       transactionDate: Date.now(),
     };
@@ -210,6 +238,7 @@ export const purchaseAppleSubscription = async (sku: string): Promise<ApplePurch
       resolve({
         productId: purchase.productId || sku,
         transactionId: purchase.transactionId || `appstore_${Date.now()}`,
+        originalTransactionId: purchase.originalTransactionIdentifierIOS || purchase.originalTransactionId || purchase.transactionId || `appstore_${Date.now()}`,
         transactionReceipt: purchase.transactionReceipt,
         transactionDate: purchase.transactionDate || Date.now(),
       });
@@ -341,3 +370,33 @@ export const openAppleSubscriptionSettings = async () => {
     );
   }
 };
+
+/**
+ * Step 5 / In-App Upgrade for Logged-In User
+ * Endpoint: POST https://zien.ai/api/website/user/apple/purchase
+ * Allows an already authenticated user to purchase an addon or plan upgrade without re-logging in.
+ */
+export const purchaseUserAppleAddon = async (
+  accessToken: string,
+  purchase: { productId: string; transactionId: string }
+): Promise<any> => {
+  const response = await fetch('https://api.zien.ai/api/website/user/apple/purchase', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      productId: purchase.productId,
+      transactionId: purchase.transactionId,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.message || `Failed to update Apple purchase: ${response.status}`);
+  }
+  return data;
+};
+

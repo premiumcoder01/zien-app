@@ -111,16 +111,16 @@ export default function EventDashboardScreen() {
         const sig = String(visitor.signal || visitor.status || visitor.lead_type || visitor.type || '').toLowerCase();
         const isExplicitHot = visitor.is_hot || visitor.isHot || visitor.hot_lead || visitor.hotLead || visitor.is_hot_lead || sig.includes('hot');
 
-        const rawScore = String(visitor.score || visitor.lead_score || visitor.score_display || '0');
+        const rawScore = String(visitor.score ?? visitor.lead_score ?? visitor.score_display ?? '0');
         const scoreVal = parseInt(rawScore.replace(/[^0-9]/g, ''), 10);
 
         const isImmediate = (visitor.timeline || '').toLowerCase().includes('immediate');
-        const isPreApproved = (visitor.preApproved || visitor.pre_approved || '').toString().toLowerCase() === 'yes';
+        const isPreApproved = (visitor.preApproved || visitor.pre_approved || '').toString().toLowerCase() === 'yes' || visitor.preApproved === true || visitor.pre_approved === true;
 
-        if (isExplicitHot || scoreVal >= 70 || (isImmediate && isPreApproved)) {
-            return { label: '🔥 HOT LEAD', bg: '#FFE4E6', text: '#E11D48' };
+        if (isExplicitHot || scoreVal >= 60 || isImmediate) {
+            return { label: '🔥 HOT LEAD', bg: '#FEE2E2', text: '#EF4444' };
         }
-        if (sig.includes('warm') || (scoreVal >= 40 && scoreVal < 70) || isImmediate || isPreApproved) {
+        if (sig.includes('warm') || scoreVal >= 30 || isPreApproved) {
             return { label: '⚡ WARM LEAD', bg: '#FEF3C7', text: '#D97706' };
         }
         return { label: (visitor.signal || '❄️ COLD LEAD').toUpperCase(), bg: '#F1F5F9', text: '#475569' };
@@ -273,12 +273,39 @@ export default function EventDashboardScreen() {
             setSettingsAgentName(openHouseData.agent_details?.name || '');
 
             // Seed notification & QR toggles from API settings
-            setNotifRealtime(openHouseData.settings?.realtimeAlerts ?? true);
-            setNotifHotLead(openHouseData.settings?.hotLeadAlerts ?? true);
-            setNotifEmailSummary(openHouseData.settings?.emailSummaries ?? true);
-            setQrEnableCheckIn(openHouseData.settings?.enableCheckIn ?? true);
-            setQrRequireEmail(openHouseData.settings?.requireEmail ?? false);
-            setQrRequirePhone(openHouseData.settings?.requirePhone ?? true);
+            let st: any = openHouseData.settings;
+            if (typeof st === 'string') {
+                try { st = JSON.parse(st); } catch { st = {}; }
+            }
+            st = st || {};
+
+            const getBool = (keys: string[], defaultVal: boolean) => {
+                for (const k of keys) {
+                    if (st[k] !== undefined && st[k] !== null) {
+                        return Boolean(st[k]);
+                    }
+                }
+                return defaultVal;
+            };
+
+            setNotifRealtime(getBool(['realtimeAlerts', 'realtime_alerts'], true));
+            setNotifHotLead(getBool(['hotLeadAlerts', 'hot_lead_alerts'], true));
+            setNotifEmailSummary(getBool(['emailSummaries', 'email_summaries'], true));
+            setQrEnableCheckIn(getBool(['enableCheckIn', 'enable_check_in'], true));
+            setQrRequireEmail(getBool(['requireEmail', 'require_email'], false));
+            setQrRequirePhone(getBool(['requirePhone', 'require_phone'], true));
+
+            setAutomationRules({
+                crm: getBool(['crm', 'crmSync', 'syncCrm', 'syncToCrm', 'sync_to_crm', 'sync_crm'], false),
+                alert: getBool(['alert', 'vipAlert', 'agentAlert', 'vip_alert', 'agent_alert', 'vipHotLeadDetection'], true),
+                email24: getBool(['email24', 'feedbackEmail24', 'send24HourFeedback', 'feedback_email_24', 'feedbackEmail'], true),
+                similar3d: getBool(['similar3d', 'similarMatches3d', 'send3DaySimilar', 'similar_matches_3d', 'similarListings'], true),
+                ghost: getBool(['ghost', 'ghostProtocol', 'ghost_protocol', 'activateGhostProtocol'], true),
+            });
+
+            if (st.activeSequence || st.active_sequence) {
+                setActiveSequence(st.activeSequence || st.active_sequence);
+            }
         }
     }, [openHouseData]);
 
@@ -309,6 +336,70 @@ export default function EventDashboardScreen() {
         }
     });
 
+    const handleUpdateSettings = async (
+        updatedPartial: Record<string, any>,
+        currentRules = automationRules
+    ) => {
+        let existingSettings: any = openHouseData?.settings;
+        if (typeof existingSettings === 'string') {
+            try { existingSettings = JSON.parse(existingSettings); } catch { existingSettings = {}; }
+        }
+        existingSettings = existingSettings || {};
+
+        const mergedSettings = {
+            ...existingSettings,
+
+            // Core QR & Notification settings
+            requireEmail: qrRequireEmail,
+            requirePhone: qrRequirePhone,
+            enableCheckIn: qrEnableCheckIn,
+            hotLeadAlerts: notifHotLead,
+            emailSummaries: notifEmailSummary,
+            realtimeAlerts: notifRealtime,
+
+            // Automation Workflows
+            crm: currentRules.crm,
+            crmSync: currentRules.crm,
+            syncCrm: currentRules.crm,
+            syncToCrm: currentRules.crm,
+
+            alert: currentRules.alert,
+            vipAlert: currentRules.alert,
+            agentAlert: currentRules.alert,
+
+            email24: currentRules.email24,
+            feedbackEmail24: currentRules.email24,
+            send24HourFeedback: currentRules.email24,
+
+            similar3d: currentRules.similar3d,
+            similarMatches3d: currentRules.similar3d,
+            send3DaySimilar: currentRules.similar3d,
+
+            ghost: currentRules.ghost,
+            ghostProtocol: currentRules.ghost,
+            ghost_protocol: currentRules.ghost,
+            activateGhostProtocol: currentRules.ghost,
+
+            activeSequence: activeSequence,
+            active_sequence: activeSequence,
+
+            ...updatedPartial,
+        };
+
+        const payload = {
+            settings: mergedSettings,
+        };
+
+        try {
+            await updateOpenHouse(accessToken || '', id as string, payload);
+            queryClient.invalidateQueries({ queryKey: ['open-houses'] });
+            queryClient.invalidateQueries({ queryKey: ['open-house', id] });
+        } catch (error: any) {
+            console.error('Update setting error:', error);
+            Alert.alert('Error', error?.message || 'Failed to update setting.');
+        }
+    };
+
     const handleToggleSetting = (key: string, val: boolean) => {
         if (key === 'realtimeAlerts') setNotifRealtime(val);
         else if (key === 'hotLeadAlerts') setNotifHotLead(val);
@@ -316,6 +407,50 @@ export default function EventDashboardScreen() {
         else if (key === 'enableCheckIn') setQrEnableCheckIn(val);
         else if (key === 'requireEmail') setQrRequireEmail(val);
         else if (key === 'requirePhone') setQrRequirePhone(val);
+
+        const settingKeyMap: Record<string, string[]> = {
+            realtimeAlerts: ['realtimeAlerts', 'realtime_alerts'],
+            hotLeadAlerts: ['hotLeadAlerts', 'hot_lead_alerts'],
+            emailSummaries: ['emailSummaries', 'email_summaries'],
+            enableCheckIn: ['enableCheckIn', 'enable_check_in'],
+            requireEmail: ['requireEmail', 'require_email'],
+            requirePhone: ['requirePhone', 'require_phone'],
+        };
+
+        const keysToUpdate = settingKeyMap[key] || [key];
+        const partial: Record<string, boolean> = {};
+        keysToUpdate.forEach(k => {
+            partial[k] = val;
+        });
+
+        handleUpdateSettings(partial);
+    };
+
+    const handleToggleAutomationRule = (ruleId: string, val: boolean) => {
+        const nextRules = { ...automationRules, [ruleId]: val };
+        setAutomationRules(nextRules);
+
+        const ruleKeyMap: Record<string, string[]> = {
+            crm: ['crm', 'crmSync', 'syncCrm', 'syncToCrm', 'sync_to_crm', 'sync_crm'],
+            alert: ['alert', 'vipAlert', 'agentAlert', 'vip_alert', 'agent_alert', 'vipHotLeadDetection'],
+            email24: ['email24', 'feedbackEmail24', 'send24HourFeedback', 'feedback_email_24', 'feedbackEmail'],
+            similar3d: ['similar3d', 'similarMatches3d', 'send3DaySimilar', 'similar_matches_3d', 'similarListings'],
+            ghost: ['ghost', 'ghostProtocol', 'ghost_protocol', 'activateGhostProtocol'],
+        };
+
+        const keysToUpdate = ruleKeyMap[ruleId] || [ruleId];
+        const partial: Record<string, boolean> = {};
+        keysToUpdate.forEach(k => {
+            partial[k] = val;
+        });
+
+        handleUpdateSettings(partial, nextRules);
+    };
+
+    const handleSelectSequence = (seq: string) => {
+        setActiveSequence(seq);
+        setShowSequenceDropdown(false);
+        handleUpdateSettings({ activeSequence: seq, active_sequence: seq });
     };
 
     const handleSaveChanges = async () => {
@@ -327,6 +462,13 @@ export default function EventDashboardScreen() {
                 hotLeadAlerts: notifHotLead,
                 emailSummaries: notifEmailSummary,
                 realtimeAlerts: notifRealtime,
+                crm: automationRules.crm,
+                alert: automationRules.alert,
+                email24: automationRules.email24,
+                similar3d: automationRules.similar3d,
+                ghost: automationRules.ghost,
+                activeSequence: activeSequence,
+                ...(openHouseData?.settings || {}),
             },
         };
 
@@ -792,7 +934,7 @@ export default function EventDashboardScreen() {
                             </View>
                             <Switch
                                 value={!!(automationRules as any)[rule.id]}
-                                onValueChange={(val) => setAutomationRules(prev => ({ ...prev, [rule.id]: val }))}
+                                onValueChange={(val) => handleToggleAutomationRule(rule.id, val)}
                                 trackColor={{ false: '#CBD5E1', true: '#0B2D3E' }}
                                 thumbColor="#FFFFFF"
                             />
@@ -1167,7 +1309,7 @@ export default function EventDashboardScreen() {
                             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 10 }}>
                                 {/* Modal Header */}
                                 <View style={styles.modalHeaderRow}>
-                                    <View style={[styles.modalAvatar, { backgroundColor: currentColor }]}>
+                                    <View style={[styles.modalAvatar, { backgroundColor: '#0B2D3E' }]}>
                                         <Text style={styles.modalAvatarText}>{(selectedVisitor.name || 'A')[0].toUpperCase()}</Text>
                                     </View>
                                     <View style={{ flex: 1 }}>
@@ -1184,14 +1326,21 @@ export default function EventDashboardScreen() {
                                                 );
                                             })()}
                                         </View>
-                                        <Text style={[styles.modalEmail, { marginTop: 2 }]}>
-                                            {selectedVisitor.email || ''}
-                                        </Text>
-                                        {selectedVisitor.phone ? (
-                                            <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 3, fontWeight: '600' }}>
-                                                📞 {formatPhoneNumber(selectedVisitor.phone)}
-                                            </Text>
-                                        ) : null}
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 3 }}>
+                                            {selectedVisitor.email ? (
+                                                <Text style={styles.modalEmail}>
+                                                    {selectedVisitor.email}
+                                                </Text>
+                                            ) : null}
+                                            {selectedVisitor.email && selectedVisitor.phone ? (
+                                                <Text style={[styles.modalEmail, { marginHorizontal: 5 }]}>•</Text>
+                                            ) : null}
+                                            {selectedVisitor.phone ? (
+                                                <Text style={styles.modalEmail}>
+                                                    {selectedVisitor.phone}
+                                                </Text>
+                                            ) : null}
+                                        </View>
                                     </View>
                                     <Pressable onPress={() => setSelectedVisitor(null)} hitSlop={10}>
                                         <MaterialCommunityIcons name="close-circle" size={26} color={colors.textMuted} />
@@ -1209,11 +1358,12 @@ export default function EventDashboardScreen() {
                                     
                                     <View style={styles.contextRow}>
                                         <Text style={styles.contextLabel}>Pre-Approved</Text>
-                                        <Text style={[
-                                            styles.contextValue,
-                                            { color: (selectedVisitor.preApproved || selectedVisitor.pre_approved || '').toString().toLowerCase() === 'yes' ? '#10B981' : '#F43F5E' }
-                                        ]}>
-                                            {(selectedVisitor.preApproved || selectedVisitor.pre_approved || 'Yes').toUpperCase()}
+                                        <Text style={styles.contextValue}>
+                                            {selectedVisitor.preApproved !== undefined && selectedVisitor.preApproved !== null
+                                                ? (String(selectedVisitor.preApproved).toLowerCase() === 'yes' || selectedVisitor.preApproved === true ? 'Yes' : 'No')
+                                                : selectedVisitor.pre_approved !== undefined && selectedVisitor.pre_approved !== null
+                                                    ? (String(selectedVisitor.pre_approved).toLowerCase() === 'yes' || selectedVisitor.pre_approved === true ? 'Yes' : 'No')
+                                                    : 'No'}
                                         </Text>
                                     </View>
 
@@ -1224,21 +1374,15 @@ export default function EventDashboardScreen() {
 
                                     <View style={styles.contextRow}>
                                         <Text style={styles.contextLabel}>Lead Score</Text>
-                                        <Text style={[styles.contextValue, { color: currentColor, fontWeight: '900' }]}>
-                                            {selectedVisitor.score || selectedVisitor.lead_score || '85/100'}
+                                        <Text style={[styles.contextValue, { color: colors.accentTeal || '#00A7B5', fontWeight: '900' }]}>
+                                            {(() => {
+                                                const raw = selectedVisitor.score ?? selectedVisitor.lead_score;
+                                                if (raw === undefined || raw === null) return '65/100';
+                                                const str = String(raw);
+                                                return str.includes('/100') ? str : `${str}/100`;
+                                            })()}
                                         </Text>
                                     </View>
-
-                                    <Pressable
-                                        style={styles.crmLinkBtn}
-                                        onPress={() => {
-                                            setSelectedVisitor(null);
-                                            router.push('/(main)/crm/leads' as any);
-                                        }}
-                                    >
-                                        <Text style={styles.crmLinkText}>View Full Profile & Notes in CRM</Text>
-                                        <MaterialCommunityIcons name="arrow-right" size={14} color={colors.textSecondary} />
-                                    </Pressable>
                                 </View>
 
                                 {/* SMART FOLLOW-UP CARD */}
@@ -1284,18 +1428,6 @@ export default function EventDashboardScreen() {
                                         )}
                                     </Pressable>
                                 </View>
-
-                                {/* CRM Navigation Action */}
-                                <Pressable
-                                    style={[styles.modalActionBtn, { backgroundColor: '#0B2D3E', marginTop: 6 }]}
-                                    android_ripple={{ color: 'rgba(255,255,255,0.15)' }}
-                                    onPress={() => {
-                                        setSelectedVisitor(null);
-                                        router.push('/(main)/crm/leads' as any);
-                                    }}
-                                >
-                                    <Text style={styles.modalActionText}>View Full Profile & Notes in CRM</Text>
-                                </Pressable>
                             </ScrollView>
                         )}
                     </Pressable>
@@ -1310,9 +1442,9 @@ export default function EventDashboardScreen() {
                         <Text style={styles.modalHeaderTitle}>Select Follow-up Sequence</Text>
                         {[
                             'Standard Open House Welcome + Property Kit',
-                            'Open House: Instant Digital Portfolio',
-                            'Luxury Listing: VIP Walkthrough Nurture',
-                            'Drip: 7-Day Market Insights',
+                            'Luxury Property: VIP Private Dossier',
+                            'First-Time Buyer Educational Welcome',
+                            'Investor ROI & Yield Breakdown',
                             'None (Manual Follow-up Only)'
                         ].map((seq) => {
                             const isSelected = seq === activeSequence;
@@ -1323,10 +1455,7 @@ export default function EventDashboardScreen() {
                                         styles.sequenceOptionRow,
                                         isSelected && { backgroundColor: currentColor + '08', borderColor: currentColor + '40' }
                                     ]}
-                                    onPress={() => {
-                                        setActiveSequence(seq);
-                                        setShowSequenceDropdown(false);
-                                    }}
+                                    onPress={() => handleSelectSequence(seq)}
                                 >
                                     <View style={{ flex: 1 }}>
                                         <Text style={[
@@ -1713,7 +1842,7 @@ const getStyles = (colors: any) => StyleSheet.create({
     modalContent: { backgroundColor: colors.cardBackground, borderTopLeftRadius: 36, borderTopRightRadius: 36, padding: 24 },
     modalHandle: { width: 44, height: 6, backgroundColor: colors.cardBorder, borderRadius: 3, alignSelf: 'center', marginBottom: 20 },
     modalHeader: { flexDirection: 'row', alignItems: 'center', gap: 18, marginBottom: 30 },
-    modalAvatar: { width: 52, height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+    modalAvatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
     modalAvatarText: { fontSize: 20, fontWeight: '900', color: '#FFFFFF' },
     modalName: { fontSize: 18, fontWeight: '900', color: colors.textPrimary },
     modalEmail: { fontSize: 13, color: colors.textSecondary, marginTop: 2 },

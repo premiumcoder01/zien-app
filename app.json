@@ -2,7 +2,7 @@
   "expo": {
     "name": "Zien",
     "slug": "Zien",
-    "version": "6.4",
+    "version": "6.7",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "zien",
@@ -12,7 +12,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.propfyi",
       "googleServicesFile": "./GoogleService-Info.plist",
-      "buildNumber": "35",
+      "buildNumber": "38",
       "usesAppleSignIn": true,
       "infoPlist": {
         "UIFileSharingEnabled": true,
@@ -47,7 +47,7 @@
     "android": {
       "package": "com.propfyi",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 122,
+      "versionCode": 124,
       "permissions": [
         "CAMERA",
         "READ_EXTERNAL_STORAGE",

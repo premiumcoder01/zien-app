@@ -2,7 +2,7 @@ import { ExternalLink } from '@/components/external-link';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useLeadEnquiries } from '@/hooks/useLeadEnquiries';
-import { CreateDigitalCardPayload, DigitalCard, createDigitalCard, deleteDigitalCard } from '@/services/digitalCardService';
+import { CreateDigitalCardPayload, DigitalCard, createDigitalCard, deleteDigitalCard, getCardProfileUrl } from '@/services/digitalCardService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useState } from 'react';
 import { Alert, Clipboard, Linking, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
@@ -62,11 +62,15 @@ export function DashboardSection({
   const cardLeads = enquiries.filter(e => String(e.digital_card_id) === String(activeCard?.id));
   const enquiryCount = cardLeads.length;
 
-  console.log('[Lead Debug] Active Card:', activeCard?.id, `(${activeCard?.profile_name})`);
-  console.log('[Lead Debug] Total enquiries in cache:', enquiries.length);
-  enquiries.forEach(e => {
-    console.log(`  - Lead ID: ${e.id}, Card ID in Lead: ${e.digital_card_id}, Match: ${String(e.digital_card_id) === String(activeCard?.id)}`);
-  });
+  const profileUrl = getCardProfileUrl(activeCard);
+
+  console.log('\n================== [CURRENT VIEW CARD DETAILS] ==================');
+  console.log('Active Card ID:', activeCard?.id);
+  console.log('Profile Name:', activeCard?.profile_name);
+  console.log('QR Code Encoded URL:', profileUrl);
+  console.log('Active Card Full Data:', JSON.stringify(activeCard, null, 2));
+  console.log('Enquiries for this card:', enquiryCount);
+  console.log('=================================================================\n');
 
   const formatLeadDate = (dateStr: string) => {
     try {
@@ -82,8 +86,6 @@ export function DashboardSection({
   };
 
   const otherCards = cards.filter((c) => c.id !== activeCard?.id);
-
-  const profileUrl = `https://staging.zien.ai/card/${activeCard?.id}`;
 
   const handleShare = async () => {
     if (!activeCard) return;

@@ -4,15 +4,16 @@ import LabeledInput from '@/components/ui/labeled-input';
 import OutlineButton from '@/components/ui/OutlineButton';
 import PasswordInput from '@/components/ui/PasswordInput';
 import StepIndicator from '@/components/ui/StepIndicator';
-import { Addon, completeCheckout, fetchTeamPlans, Plan, registerTeamCheckout, TeamCheckoutPayload, uploadTeamLogo } from '@/services/plans';
-import { checkUserExists, registerMobileIos, RegisterMobileIosRequest } from '@/services/authService';
-import { getPlanSku, purchaseAppleSubscription } from '@/services/appleIapService';
+import { Addon, completeCheckout, fetchTeamPlans, getCurrencySymbol, Plan, registerTeamCheckout, TeamCheckoutPayload, uploadTeamLogo } from '@/services/plans';
+import { checkUserExists, loginAgent, registerMobileIos, RegisterMobileIosRequest } from '@/services/authService';
+import { fetchAppleSubscriptions, getPlanSku, purchaseAppleSubscription, purchaseUserAppleAddon } from '@/services/appleIapService';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import * as Clipboard from 'expo-clipboard';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -68,6 +69,8 @@ export default function TeamOnboardingScreen() {
   const [selectedAddons, setSelectedAddons] = useState<Record<string, boolean>>({});
   const [showSuccess, setShowSuccess] = useState(false);
   const [showActivationModal, setShowActivationModal] = useState(false);
+  const [showResponseModal, setShowResponseModal] = useState(false);
+  const lastPurchaseRef = useRef<any>(null);
 
   const [countryCode, setCountryCode] = useState('+1');
   const [countryCodeISO, setCountryCodeISO] = useState<any>('US');
@@ -204,7 +207,7 @@ export default function TeamOnboardingScreen() {
 
     if (currentStep === 4) {
       if (Platform.OS === 'ios') {
-        const sku = getPlanSku(selectedPlan || 'team', duration);
+        const sku = activePrice?.apple_product_id || getPlanSku(selectedPlan || 'team', duration);
         console.log(`\n📲 [Team Onboarding] User tapped Continue. Initiating Apple IAP for Team Plan: ${selectedPlan || 'team'} (${duration}), SKU: ${sku}`);
         try {
           setIsCheckingExists(true);
@@ -216,10 +219,27 @@ export default function TeamOnboardingScreen() {
           }
 
           console.log('🎉 [Team Onboarding] Apple IAP confirmed! Purchase Details:', purchase);
+          lastPurchaseRef.current = purchase;
 
           if (isCompletingMode && accessToken) {
-            console.log('[iOS Team IAP] User already authenticated. Activating team profile.');
+            console.log('[iOS Team IAP] User already authenticated. Calling user apple purchase route and redirecting to agency.');
+            try {
+              await purchaseUserAppleAddon(accessToken, {
+                productId: purchase.productId,
+                transactionId: purchase.transactionId,
+              });
+            } catch (userPurchaseErr) {
+              console.log('[iOS Team IAP] user apple purchase warning:', userPurchaseErr);
+            }
             await login(accessToken, 'agency_user', true);
+            setSuccessData({
+              platform: 'ios',
+              payment_provider: 'Apple StoreKit (In-App Purchase)',
+              apple_purchase: purchase,
+              session: { access_token: accessToken, role: 'agency_user', redirect_to: '/agency' },
+              timestamp: new Date().toISOString(),
+            });
+            setShowResponseModal(true);
             setShowSuccess(true);
             return;
           }
@@ -235,6 +255,13 @@ export default function TeamOnboardingScreen() {
             team_name: formData.teamName,
             primary_market: formData.primaryMarket,
             team_logo_url: formData.teamLogo || undefined,
+            apple_purchase: {
+              productId: purchase.productId,
+              transactionId: purchase.transactionId,
+              originalTransactionId: purchase.originalTransactionId || purchase.transactionId,
+              transactionReceipt: purchase.transactionReceipt || '',
+              transactionDate: purchase.transactionDate || Date.now(),
+            },
           };
 
           console.log('🚀 [Team Onboarding] Sending iOS Registration Payload to backend after IAP success:', payload);
@@ -294,6 +321,17 @@ export default function TeamOnboardingScreen() {
     queryFn: fetchTeamPlans,
   });
 
+  // When reaching step 3 on iOS, ensure dynamic Apple In-App Purchase prices are synced
+  useEffect(() => {
+    if (currentStep === 3 && Platform.OS === 'ios') {
+      fetchAppleSubscriptions().then((subs) => {
+        if (subs && Object.keys(subs).length > 0) {
+          refetchPlans();
+        }
+      }).catch(() => {});
+    }
+  }, [currentStep]);
+
 
   const activePlan = useMemo(() => {
     return plans?.find(p => p.slug === selectedPlan) || plans?.[0];
@@ -338,9 +376,26 @@ export default function TeamOnboardingScreen() {
     mutationFn: (payload: RegisterMobileIosRequest) => registerMobileIos(payload),
     onSuccess: async (data) => {
       console.log('[iOS Team Register] Registration succeeded, setting up session:', data);
+      const combined = {
+        platform: 'ios',
+        payment_provider: 'Apple StoreKit (In-App Purchase)',
+        apple_purchase: lastPurchaseRef.current || null,
+        backend_response: data,
+        registered_team: {
+          email: formData.email,
+          name: `${formData.firstName} ${formData.lastName}`.trim(),
+          team_name: formData.teamName,
+          market: formData.primaryMarket,
+        },
+        plan: selectedPlan,
+        duration,
+        timestamp: new Date().toISOString(),
+      };
+      setSuccessData(combined);
+
       if (data.access_token) {
         await login(data.access_token, data.role || 'agency_user', true);
-        setSuccessData(data);
+        setShowResponseModal(true);
         setShowSuccess(true);
         return;
       }
@@ -355,7 +410,8 @@ export default function TeamOnboardingScreen() {
         });
         if (loginRes.access_token) {
           await login(loginRes.access_token, loginRes.role || 'agency_user', true);
-          setSuccessData({ ...data, ...loginRes });
+          setSuccessData({ ...combined, login_response: loginRes });
+          setShowResponseModal(true);
           setShowSuccess(true);
           return;
         }
@@ -363,6 +419,7 @@ export default function TeamOnboardingScreen() {
         console.log('[iOS Team Register] Auto-login error:', err);
       }
 
+      setShowResponseModal(true);
       setShowSuccess(true);
     },
     onError: (error: Error) => {
@@ -391,6 +448,7 @@ export default function TeamOnboardingScreen() {
         login(data.access_token, data.role, true);
         setSuccessData(data);
         setIsCompletingCheckout(false);
+        setShowResponseModal(true);
         setShowSuccess(true);
       }
     },
@@ -786,8 +844,9 @@ export default function TeamOnboardingScreen() {
                 const wholePrice = displayPrice.split('.')[0];
                 const decimalPrice = displayPrice.split('.')[1] || '00';
                 const priceInterval = isAnnually ? '/yr' : '/mo';
+                const currencySymbol = getCurrencySymbol(planPrice?.currency, planPrice?.localizedPrice);
                 const monthlyBreakdown = isAnnually
-                  ? `$${(Number(planPrice?.price || 0) / 12).toFixed(2)}/mo`
+                  ? `${currencySymbol}${(Number(planPrice?.price || 0) / 12).toFixed(2)}/mo`
                   : null;
 
                 return (
@@ -863,7 +922,7 @@ export default function TeamOnboardingScreen() {
                       end={{ x: 1, y: 0 }}
                     >
                       <View style={styles.priceContainer}>
-                        <Text style={[styles.priceCurrency, isSelected && styles.priceOnDark]}>$</Text>
+                        <Text style={[styles.priceCurrency, isSelected && styles.priceOnDark]}>{currencySymbol}</Text>
                         <Text style={[styles.priceAmount, isSelected && styles.priceOnDark]}>{wholePrice}</Text>
                         <View>
                           <Text style={[styles.priceDecimals, isSelected && styles.priceOnDark]}>.{decimalPrice}</Text>
@@ -930,7 +989,7 @@ export default function TeamOnboardingScreen() {
                           <View style={styles.addOnActionCol}>
                             <Text style={[styles.addOnPrice, isSelected && styles.addOnPriceActive]}>
                               {addonPrice
-                                ? `$${addonPrice.price}${duration === 'annually' ? '/yr' : '/mo'}`
+                                ? `${getCurrencySymbol(addonPrice.currency, addonPrice.localizedPrice)}${addonPrice.price}${duration === 'annually' ? '/yr' : '/mo'}`
                                 : 'N/A'}
                             </Text>
                             <Switch
@@ -954,20 +1013,21 @@ export default function TeamOnboardingScreen() {
                   <Text style={styles.summaryLabel}>{activePlan?.name}</Text>
                   <Text style={styles.summaryValue}>
                     {duration === 'annually'
-                      ? `$${activePrice?.price || '2999.99'}/yr`
-                      : `$${activePrice?.price || '0.00'}/mo`}
+                      ? `${getCurrencySymbol(activePrice?.currency, activePrice?.localizedPrice)}${activePrice?.price || '2999.99'}/yr`
+                      : `${getCurrencySymbol(activePrice?.currency, activePrice?.localizedPrice)}${activePrice?.price || '0.00'}/mo`}
                   </Text>
                 </View>
 
                 {activePlan?.addons.filter(a => selectedAddons[a.slug]).map(addon => {
                   const ap = addon.prices.find(p => p.billing_interval === duration) || addon.prices[0];
+                  const aCurrency = getCurrencySymbol(ap?.currency, ap?.localizedPrice);
                   return (
                     <View key={addon.id} style={styles.summaryRow}>
                       <Text style={styles.summaryLabel}>{addon.name}</Text>
                       <Text style={styles.summaryValue}>
                         {duration === 'annually'
-                          ? `$${ap?.price || '179.99'}/yr`
-                          : `$${ap?.price || '0.00'}/mo`}
+                          ? `${aCurrency}${ap?.price || '179.99'}/yr`
+                          : `${aCurrency}${ap?.price || '0.00'}/mo`}
                       </Text>
                     </View>
                   );
@@ -977,7 +1037,7 @@ export default function TeamOnboardingScreen() {
                 <View style={styles.summaryRow}>
                   <Text style={styles.summaryTotalLabel}>Total Deduction</Text>
                   <Text style={styles.summaryTotalValue}>
-                    ${(
+                    {getCurrencySymbol(activePrice?.currency, activePrice?.localizedPrice)}{(
                       Number(activePrice?.price || 0) +
                       (activePlan?.addons || [])
                         .filter(a => selectedAddons[a.slug])
@@ -998,14 +1058,15 @@ export default function TeamOnboardingScreen() {
                           return sum + Number(ap?.price || 0);
                         }, 0);
                     const perMonth = (total / 12).toFixed(2);
+                    const summaryCurrency = getCurrencySymbol(activePrice?.currency, activePrice?.localizedPrice);
                     return (
                       <>
                         <Text style={styles.trialBold}>14-day free trial.</Text>
                         {' '}You will enter a payment method at checkout; you are not charged today. After the trial,{' '}
                         {duration === 'annually' ? (
-                          <Text style={styles.trialBold}>${total.toFixed(2)}/yr (equivalent to ${perMonth}/mo)</Text>
+                          <Text style={styles.trialBold}>{summaryCurrency}{total.toFixed(2)}/yr (equivalent to {summaryCurrency}{perMonth}/mo)</Text>
                         ) : (
-                          <Text style={styles.trialBold}>${total.toFixed(2)} per Month</Text>
+                          <Text style={styles.trialBold}>{summaryCurrency}{total.toFixed(2)} per Month</Text>
                         )}
                         {' '}applies until you cancel.
                       </>
@@ -1103,6 +1164,12 @@ export default function TeamOnboardingScreen() {
             ))}
           </View>
         )}
+
+        <OutlineButton
+          title="Inspect Payment & API Response"
+          style={{ width: '100%', marginBottom: 12, marginTop: 12 }}
+          onPress={() => setShowResponseModal(true)}
+        />
 
         <GradientButton
           title="Continue to Dashboard"
@@ -1299,6 +1366,102 @@ export default function TeamOnboardingScreen() {
                 }}
               />
             </LinearGradient>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Payment & API Response Inspection Modal */}
+      <Modal visible={showResponseModal} animationType="fade" transparent={true}>
+        <View style={styles.activationModalOverlay}>
+          <View style={styles.responseModalCard}>
+            <View style={styles.responseModalHeader}>
+              <View>
+                <Text style={styles.responseModalTitle}>Payment & API Response</Text>
+                <Text style={styles.responseModalSubtitle}>Received after successful team checkout</Text>
+              </View>
+              <Pressable
+                onPress={() => setShowResponseModal(false)}
+                style={styles.responseModalCloseBtn}
+              >
+                <MaterialCommunityIcons name="close" size={22} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView style={styles.responseModalScroll} contentContainerStyle={{ paddingBottom: 24 }}>
+              {/* Status Banner */}
+              <View style={styles.responseBanner}>
+                <MaterialCommunityIcons name="check-decagram" size={22} color="#10B981" />
+                <Text style={styles.responseBannerText}>Team Subscription Active</Text>
+              </View>
+
+              {/* Apple StoreKit Section (if on iOS) */}
+              {successData?.apple_purchase && (
+                <View style={styles.responseSection}>
+                  <Text style={styles.responseSectionTitle}>🍎 Apple In-App Purchase Details</Text>
+                  <View style={styles.responseRow}>
+                    <Text style={styles.responseLabel}>Product SKU:</Text>
+                    <Text style={styles.responseValue}>{successData.apple_purchase.productId || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.responseRow}>
+                    <Text style={styles.responseLabel}>Transaction ID:</Text>
+                    <Text style={styles.responseValue} numberOfLines={1} ellipsizeMode="middle">
+                      {successData.apple_purchase.transactionId || 'N/A'}
+                    </Text>
+                  </View>
+                  <View style={styles.responseRow}>
+                    <Text style={styles.responseLabel}>Transaction Date:</Text>
+                    <Text style={styles.responseValue}>
+                      {successData.apple_purchase.transactionDate
+                        ? new Date(successData.apple_purchase.transactionDate).toLocaleString()
+                        : new Date().toLocaleString()}
+                    </Text>
+                  </View>
+                </View>
+              )}
+
+              {/* Backend API Registration Section */}
+              <View style={styles.responseSection}>
+                <Text style={styles.responseSectionTitle}>⚡ Backend Server Response (/website/register/mobile/ios)</Text>
+                <View style={styles.responseRow}>
+                  <Text style={styles.responseLabel}>Access Token:</Text>
+                  <Text style={styles.responseValue} numberOfLines={1} ellipsizeMode="middle">
+                    {successData?.backend_response?.access_token || 'Saved to Secure Session'}
+                  </Text>
+                </View>
+                <View style={styles.responseRow}>
+                  <Text style={styles.responseLabel}>Role:</Text>
+                  <Text style={styles.responseValue}>{successData?.backend_response?.role || 'agency_user'}</Text>
+                </View>
+                <View style={styles.responseRow}>
+                  <Text style={styles.responseLabel}>Redirect To:</Text>
+                  <Text style={styles.responseValue}>{successData?.backend_response?.redirect_to || '/agency'}</Text>
+                </View>
+                <View style={styles.responseRow}>
+                  <Text style={styles.responseLabel}>Team Name:</Text>
+                  <Text style={styles.responseValue}>{formData.teamName || 'N/A'}</Text>
+                </View>
+              </View>
+
+              {/* Full Raw JSON Payload */}
+              <View style={styles.responseSection}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Text style={styles.responseSectionTitle}>📦 Full Raw Response (JSON)</Text>
+                  <Pressable
+                    style={styles.copyBtn}
+                    onPress={async () => {
+                      await Clipboard.setStringAsync(JSON.stringify(successData || {}, null, 2));
+                      Alert.alert('Copied', 'JSON response copied to clipboard!');
+                    }}
+                  >
+                    <MaterialCommunityIcons name="content-copy" size={14} color="#00A7B5" />
+                    <Text style={styles.copyBtnText}>Copy JSON</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.jsonBox}>
+                  <Text style={styles.jsonText}>{JSON.stringify(successData || {}, null, 2)}</Text>
+                </View>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -2253,5 +2416,125 @@ const getStyles = (colors: any, insets: any) => StyleSheet.create({
     width: '100%',
     height: 48,
     borderRadius: 24,
+  },
+  responseModalCard: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '85%',
+    backgroundColor: colors.cardBackground || '#FFFFFF',
+    borderRadius: 20,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.25,
+    shadowRadius: 15,
+    elevation: 8,
+  },
+  responseModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  responseModalTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.textPrimary,
+  },
+  responseModalSubtitle: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  responseModalCloseBtn: {
+    padding: 6,
+    borderRadius: 16,
+    backgroundColor: colors.surfaceHover || '#F1F5F9',
+  },
+  responseModalScroll: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+  },
+  responseBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    marginBottom: 16,
+  },
+  responseBannerText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#065F46',
+    flex: 1,
+  },
+  responseSection: {
+    backgroundColor: colors.surfaceHover || '#F8FAFC',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  responseSectionTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 10,
+  },
+  responseRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+    borderBottomWidth: 0.5,
+    borderBottomColor: colors.borderLight,
+  },
+  responseLabel: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: '600',
+    flex: 0.45,
+  },
+  responseValue: {
+    fontSize: 12,
+    color: colors.textPrimary,
+    fontWeight: '700',
+    flex: 0.55,
+    textAlign: 'right',
+  },
+  jsonBox: {
+    backgroundColor: '#0F172A',
+    borderRadius: 10,
+    padding: 12,
+    maxHeight: 180,
+  },
+  jsonText: {
+    fontSize: 11,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    color: '#38BDF8',
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: 'rgba(0,167,181,0.12)',
+  },
+  copyBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#00A7B5',
   },
 });
