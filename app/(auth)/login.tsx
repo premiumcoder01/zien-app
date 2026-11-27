@@ -2,11 +2,11 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import * as AuthSession from 'expo-auth-session';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, Text as RNText, ScrollView, StyleSheet, View, Modal } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, Text as RNText, ScrollView, StyleSheet, View } from 'react-native';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -28,8 +28,8 @@ import {
   SocialButton
 } from '@/components/auth';
 import GradientButton from '@/components/ui/GradientButton';
-import OutlineButton from '@/components/ui/OutlineButton';
 import LabeledInput from '@/components/ui/labeled-input';
+import OutlineButton from '@/components/ui/OutlineButton';
 import PasswordInput from '@/components/ui/PasswordInput';
 
 import { useAuth } from '@/context/AuthContext';
@@ -494,7 +494,7 @@ export default function LoginScreen() {
               {/* Title & Subtitle */}
               <RNText style={styles.activationTitle}>Verify Your Email</RNText>
               <RNText style={styles.activationSubtitle}>We've sent an activation link to:</RNText>
-              
+
               {/* Highlighted Email Badge */}
               <View style={styles.emailBadge}>
                 <RNText style={styles.emailBadgeText}>{sentToEmail.toLowerCase()}</RNText>
@@ -515,7 +515,7 @@ export default function LoginScreen() {
                     <RNText style={styles.stepDesc}>Activate your 14-day free trial on Apple App Store.</RNText>
                   </View>
                 </View>
-
+                {/* sdfasdf */}
                 <View style={styles.stepRow}>
                   <View style={styles.stepBadge}>
                     <RNText style={styles.stepBadgeText}>2</RNText>
