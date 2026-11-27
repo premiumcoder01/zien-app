@@ -2,7 +2,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { generateAiImage, generateAiText } from '@/services/aiContentService';
 import { getAllPropertyImages, getProperties, getPropertyDetails, uploadPropertyImage } from '@/services/propertyService';
-import { createSocialPost, getSocialAccounts, getSocialPostById, updateSocialPost } from '@/services/socialService';
+import { createSocialPost, getSocialAccounts, getSocialPostById, updateSocialPost, uploadSocialMediaAsset } from '@/services/socialService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -232,6 +232,7 @@ export default function CreatePostScreen() {
   const [targetContent, setTargetContent] = useState('Custom Post / Market Update');
   const [caption, setCaption] = useState(isEditMode ? '' : DEFAULT_CAPTION);
   const [platforms, setPlatforms] = useState<PlatformId[]>([]);
+  const isTikTok = platforms.includes('tiktok');
   const [previewPlatform, setPreviewPlatform] = useState<PlatformId>('instagram');
   const [hasInitializedPlatforms, setHasInitializedPlatforms] = useState(false);
   const [uploadedMedia, setUploadedMedia] = useState<{ id: string, uri: string }[]>([]);
@@ -417,27 +418,35 @@ export default function CreatePostScreen() {
     return list;
   }, [selectedProperty, properties]);
 
-  // Automatically sync property images into uploadedMedia / Asset Gallery
+  // Automatically sync property images into uploadedMedia / Asset Gallery (only starting 3 images, skipped for TikTok)
   useEffect(() => {
     if (isEditMode && hasPrefilledRef.current) return;
+    if (isTikTok) {
+      // If TikTok is chosen, clean up auto-synced static property photos so user only uploads video
+      setUploadedMedia((prev) => prev.filter((m) => !m.id.startsWith('prop-')));
+      setSelectedMediaIds((prev) => prev.filter((id) => !id.startsWith('prop-')));
+      return;
+    }
     if (propertyGalleryImages.length > 0) {
+      const top3Props = propertyGalleryImages.slice(0, 3);
       setUploadedMedia((prev) => {
-        const existingUris = new Set(prev.map((m) => m.uri));
-        const newFromProps = propertyGalleryImages.filter((p) => !existingUris.has(p.uri));
-        if (newFromProps.length === 0) return prev;
-        return [...prev, ...newFromProps];
+        const nonPropMedia = prev.filter((m) => !m.id.startsWith('prop-'));
+        return [...top3Props, ...nonPropMedia];
       });
 
       setSelectedMediaIds((prev) => {
-        if (prev.length === 0 && propertyGalleryImages.length > 0) {
-          const first = propertyGalleryImages[0];
+        const top3Ids = new Set(top3Props.map((m) => m.id));
+        const retained = prev.filter((id) => top3Ids.has(id));
+        if (retained.length > 0) return retained;
+        if (top3Props.length > 0) {
+          const first = top3Props[0];
           setLastSelectedMediaUri(first.uri);
           return [first.id];
         }
-        return prev;
+        return [];
       });
     }
-  }, [propertyGalleryImages, isEditMode]);
+  }, [propertyGalleryImages, isEditMode, isTikTok]);
 
   const hashtagChips = useMemo(() => {
     if (!caption) return [];
@@ -616,16 +625,33 @@ export default function CreatePostScreen() {
       }
 
       let result;
-      if (useCamera) {
-        result = await ImagePicker.launchCameraAsync({
-          aspect: [1, 1],
-          quality: 0.8,
-        });
+      if (isTikTok) {
+        if (useCamera) {
+          result = await ImagePicker.launchCameraAsync({
+            mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+            allowsEditing: true,
+            quality: 0.8,
+          });
+        } else {
+          result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+            allowsEditing: true,
+            quality: 0.8,
+          });
+        }
       } else {
-        result = await ImagePicker.launchImageLibraryAsync({
-          aspect: [1, 1],
-          quality: 0.8,
-        });
+        if (useCamera) {
+          result = await ImagePicker.launchCameraAsync({
+            mediaTypes: ImagePicker.MediaTypeOptions.All,
+            aspect: [1, 1],
+            quality: 0.8,
+          });
+        } else {
+          result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ImagePicker.MediaTypeOptions.All,
+            quality: 0.8,
+          });
+        }
       }
 
       if (!result.canceled && result.assets && result.assets[0].uri) {
@@ -635,6 +661,20 @@ export default function CreatePostScreen() {
         setUploadedMedia(prev => [newMedia, ...prev]);
         setLastSelectedMediaUri(newUri);
         setSelectedMediaIds(prev => [...prev, newId]);
+
+        // Auto upload in background to S3 via /shared/upload/social
+        if (accessToken) {
+          uploadSocialMediaAsset(newUri, accessToken)
+            .then((res) => {
+              if (res?.url) {
+                setUploadedMedia(prev =>
+                  prev.map(m => m.id === newId ? { ...m, uri: res.url } : m)
+                );
+                setLastSelectedMediaUri(prev => prev === newUri ? res.url : prev);
+              }
+            })
+            .catch(err => console.warn('Background social media asset upload warning:', err));
+        }
       }
     }, 300);
   };
@@ -733,9 +773,17 @@ export default function CreatePostScreen() {
         if (isLocalFile) {
           mediaIndex++;
           setSubmittingStatus(`Uploading media asset ${mediaIndex}/${rawMediaUris.length}...`);
-          const uploadRes = await uploadPropertyImage(rawUri, accessToken || '');
-          if (uploadRes && uploadRes.url) {
-            finalUrl = uploadRes.url;
+          try {
+            const uploadRes = await uploadSocialMediaAsset(rawUri, accessToken || '');
+            if (uploadRes && uploadRes.url) {
+              finalUrl = uploadRes.url;
+            }
+          } catch (e) {
+            console.warn('uploadSocialMediaAsset failed, trying fallback:', e);
+            const fallbackRes = await uploadPropertyImage(rawUri, accessToken || '');
+            if (fallbackRes && fallbackRes.url) {
+              finalUrl = fallbackRes.url;
+            }
           }
         }
 
@@ -747,9 +795,18 @@ export default function CreatePostScreen() {
         }
 
         if (finalUrl) {
+          const isVideo =
+            finalUrl.toLowerCase().endsWith('.mp4') ||
+            finalUrl.toLowerCase().endsWith('.mov') ||
+            finalUrl.toLowerCase().endsWith('.webm') ||
+            rawUri.toLowerCase().endsWith('.mp4') ||
+            rawUri.toLowerCase().endsWith('.mov') ||
+            rawUri.toLowerCase().endsWith('.webm') ||
+            isTikTok;
+
           processedMedia.push({
             media_url: finalUrl,
-            media_type: 'image',
+            media_type: isVideo ? 'video' : 'image',
           });
         }
       }
@@ -834,11 +891,18 @@ export default function CreatePostScreen() {
       }
       setStep(2);
     } else if (step === 2) {
+      if (isTikTok && uploadedMedia.length === 0) {
+        Alert.alert(
+          'Video Required',
+          'Please upload a video to publish your post on TikTok.'
+        );
+        return;
+      }
       setStep(3);
     } else if (step === 3) {
       setShowConfirmModal(true);
     }
-  }, [step, platforms]);
+  }, [step, platforms, isTikTok, uploadedMedia]);
 
   const goBack = useCallback(() => {
     triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
@@ -1101,37 +1165,18 @@ export default function CreatePostScreen() {
         {step === 2 && (
           <Animated.View entering={FadeInRight} style={styles.stepFade}>
             <View style={styles.card}>
-              <Text style={styles.cardLabel}>Media Asset Acquisition</Text>
-              <View style={styles.segmentedControl}>
-                {[
-                  { id: 'manual', label: 'Manual Upload' },
-                  { id: 'ai', label: 'Generate by AI' },
-                  { id: 'property', label: 'Property Gallery' },
-                ].map((tab) => {
-                  const isActive = acquisitionType === tab.id;
-                  return (
-                    <Pressable
-                      key={tab.id}
-                      style={[styles.segment, isActive && styles.segmentActive]}
-                      onPress={() => {
-                        triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-                        setAcquisitionType(tab.id as 'manual' | 'ai' | 'property');
-                      }}
-                    >
-                      <Text
-                        style={[styles.segmentText, isActive && styles.segmentTextActive]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.8}
-                      >
-                        {tab.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+              <View style={styles.rowBetween}>
+                <Text style={styles.cardLabel}>Media Asset Acquisition</Text>
+                {isTikTok && (
+                  <View style={styles.tiktokBadge}>
+                    <MaterialCommunityIcons name="music-note" size={13} color="#FE2C55" />
+                    <Text style={styles.tiktokBadgeText}>TikTok Video</Text>
+                  </View>
+                )}
               </View>
 
-              {acquisitionType === 'manual' && (
+              {isTikTok ? (
+                /* TikTok only: Manual Video Upload Option */
                 <Pressable
                   style={styles.uploadDropzone}
                   onPress={() => {
@@ -1139,114 +1184,163 @@ export default function CreatePostScreen() {
                     setIsPickerVisible(true);
                   }}
                 >
-                  <LinearGradient colors={['rgba(11, 160, 178, 0.08)', 'rgba(13, 148, 136, 0.08)']} style={StyleSheet.absoluteFill} />
-                  <View style={styles.uploadIconContainer}>
-                    <MaterialCommunityIcons name="cloud-upload" size={32} color={colors.accentTeal} />
+                  <LinearGradient colors={['rgba(254, 44, 85, 0.08)', 'rgba(0, 0, 0, 0.04)']} style={StyleSheet.absoluteFill} />
+                  <View style={[styles.uploadIconContainer, { backgroundColor: '#FEE2E2' }]}>
+                    <MaterialCommunityIcons name="video-outline" size={32} color="#FE2C55" />
                   </View>
-                  <Text style={styles.uploadPrimaryText}>Tap to Upload Media</Text>
-                  <Text style={styles.uploadSecondaryText}>Supports high-res JPG, PNG, and 4K MP4</Text>
+                  <Text style={styles.uploadPrimaryText}>Tap to Upload Video</Text>
+                  <Text style={styles.uploadSecondaryText}>Supports MP4, MOV (video required for TikTok)</Text>
                 </Pressable>
-              )}
-
-              {acquisitionType === 'ai' && (
-                <View style={styles.aiGenerationWrapper}>
-                  <Text style={styles.aiImageDescriptionLabel}>IMAGE DESCRIPTION</Text>
-                  <TextInput
-                    style={styles.aiPromptInput}
-                    placeholder="Describe the cinematic visual you want to generate..."
-                    placeholderTextColor={colors.textMuted}
-                    multiline
-                    value={aiPrompt}
-                    onChangeText={setAiPrompt}
-                    editable={!isGeneratingImage}
-                  />
-
-                  {/* Preset Style Chips */}
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.presetsScroll}
-                  >
-                    {AI_IMAGE_PRESETS.map((chip) => (
-                      <Pressable
-                        key={chip}
-                        style={styles.presetChip}
-                        onPress={() => handleAddPreset(chip)}
-                        disabled={isGeneratingImage}
-                      >
-                        <Text style={styles.presetChipText}>{chip}</Text>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
-
-                  <View style={styles.aiPromptFooter}>
-                    <Pressable
-                      style={[styles.aiGenerateBtn, isGeneratingImage && { opacity: 0.7 }]}
-                      onPress={handleGenerateAIImage}
-                      disabled={isGeneratingImage}
-                    >
-                      <LinearGradient colors={['#0a2341', '#0D9488']} style={styles.aiGenerateBtnGradient}>
-                        {isGeneratingImage ? (
-                          <ActivityIndicator size="small" color="#FFF" />
-                        ) : (
-                          <>
-                            <MaterialCommunityIcons name="star-four-points" size={16} color="#FFF" />
-                            <Text style={styles.aiGenerateBtnText}>Generate Image</Text>
-                          </>
-                        )}
-                      </LinearGradient>
-                    </Pressable>
-                  </View>
-                </View>
-              )}
-
-              {acquisitionType === 'property' && (
-                <View style={styles.propertyGalleryWrapper}>
-                  <View style={styles.propertyGalleryHeader}>
-                    <Text style={styles.propertyGalleryTitle}>
-                      SELECT IMAGES FROM PROPERTY ({propertyGalleryImages.length})
-                    </Text>
-                  </View>
-
-                  {propertyGalleryImages.length > 0 ? (
-                    <View style={styles.propertyGrid}>
-                      {propertyGalleryImages.map((item) => {
-                        const isSelected = selectedMediaIds.some((id) => {
-                          const found = uploadedMedia.find((m) => m.id === id);
-                          return id === item.id || (found && found.uri === item.uri);
-                        });
-
-                        return (
-                          <Pressable
-                            key={item.id}
-                            style={[
-                              styles.propertyGridCell,
-                              isSelected && styles.propertyGridCellSelected,
-                            ]}
-                            onPress={() => handleTogglePropertyImage(item)}
+              ) : (
+                /* Instagram / Facebook: Full 3 Options (Manual Upload, Generate by AI, Property Gallery) */
+                <>
+                  <View style={styles.segmentedControl}>
+                    {[
+                      { id: 'manual', label: 'Manual Upload' },
+                      { id: 'ai', label: 'Generate by AI' },
+                      { id: 'property', label: 'Property Gallery' },
+                    ].map((tab) => {
+                      const isActive = acquisitionType === tab.id;
+                      return (
+                        <Pressable
+                          key={tab.id}
+                          style={[styles.segment, isActive && styles.segmentActive]}
+                          onPress={() => {
+                            triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
+                            setAcquisitionType(tab.id as 'manual' | 'ai' | 'property');
+                          }}
+                        >
+                          <Text
+                            style={[styles.segmentText, isActive && styles.segmentTextActive]}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.8}
                           >
-                            <Image source={{ uri: item.uri }} style={styles.propertyGridImage} resizeMode="cover" />
-                            <View style={[styles.propertyCheckCircle, isSelected && styles.propertyCheckCircleSelected]}>
-                              {isSelected && (
-                                <MaterialCommunityIcons name="check" size={13} color="#FFFFFF" />
-                              )}
-                            </View>
+                            {tab.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  {acquisitionType === 'manual' && (
+                    <Pressable
+                      style={styles.uploadDropzone}
+                      onPress={() => {
+                        triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
+                        setIsPickerVisible(true);
+                      }}
+                    >
+                      <LinearGradient colors={['rgba(11, 160, 178, 0.08)', 'rgba(13, 148, 136, 0.08)']} style={StyleSheet.absoluteFill} />
+                      <View style={styles.uploadIconContainer}>
+                        <MaterialCommunityIcons name="cloud-upload" size={32} color={colors.accentTeal} />
+                      </View>
+                      <Text style={styles.uploadPrimaryText}>Tap to Upload Media</Text>
+                      <Text style={styles.uploadSecondaryText}>Supports high-res JPG, PNG, and 4K MP4</Text>
+                    </Pressable>
+                  )}
+
+                  {acquisitionType === 'ai' && (
+                    <View style={styles.aiGenerationWrapper}>
+                      <Text style={styles.aiImageDescriptionLabel}>IMAGE DESCRIPTION</Text>
+                      <TextInput
+                        style={styles.aiPromptInput}
+                        placeholder="Describe the cinematic visual you want to generate..."
+                        placeholderTextColor={colors.textMuted}
+                        multiline
+                        value={aiPrompt}
+                        onChangeText={setAiPrompt}
+                        editable={!isGeneratingImage}
+                      />
+
+                      {/* Preset Style Chips */}
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.presetsScroll}
+                      >
+                        {AI_IMAGE_PRESETS.map((chip) => (
+                          <Pressable
+                            key={chip}
+                            style={styles.presetChip}
+                            onPress={() => handleAddPreset(chip)}
+                            disabled={isGeneratingImage}
+                          >
+                            <Text style={styles.presetChipText}>{chip}</Text>
                           </Pressable>
-                        );
-                      })}
-                    </View>
-                  ) : (
-                    <View style={styles.emptyGalleryBox}>
-                      <MaterialCommunityIcons name="image-multiple-outline" size={36} color={colors.textMuted} />
-                      <Text style={styles.emptyGalleryTitle}>No Property Images Available</Text>
-                      <Text style={styles.emptyGallerySubtitle}>
-                        {selectedProperty
-                          ? `No photos attached to ${selectedProperty.address}.`
-                          : 'Please select a property in Step 1 to load its gallery.'}
-                      </Text>
+                        ))}
+                      </ScrollView>
+
+                      <View style={styles.aiPromptFooter}>
+                        <Pressable
+                          style={[styles.aiGenerateBtn, isGeneratingImage && { opacity: 0.7 }]}
+                          onPress={handleGenerateAIImage}
+                          disabled={isGeneratingImage}
+                        >
+                          <LinearGradient colors={['#0a2341', '#0D9488']} style={styles.aiGenerateBtnGradient}>
+                            {isGeneratingImage ? (
+                              <ActivityIndicator size="small" color="#FFF" />
+                            ) : (
+                              <>
+                                <MaterialCommunityIcons name="star-four-points" size={16} color="#FFF" />
+                                <Text style={styles.aiGenerateBtnText}>Generate Image</Text>
+                              </>
+                            )}
+                          </LinearGradient>
+                        </Pressable>
+                      </View>
                     </View>
                   )}
-                </View>
+
+                  {acquisitionType === 'property' && (
+                    <View style={styles.propertyGalleryWrapper}>
+                      <View style={styles.propertyGalleryHeader}>
+                        <Text style={styles.propertyGalleryTitle}>
+                          SELECT IMAGES FROM PROPERTY ({propertyGalleryImages.length})
+                        </Text>
+                      </View>
+
+                      {propertyGalleryImages.length > 0 ? (
+                        <View style={styles.propertyGrid}>
+                          {propertyGalleryImages.map((item) => {
+                            const isSelected = selectedMediaIds.some((id) => {
+                              const found = uploadedMedia.find((m) => m.id === id);
+                              return id === item.id || (found && found.uri === item.uri);
+                            });
+
+                            return (
+                              <Pressable
+                                key={item.id}
+                                style={[
+                                  styles.propertyGridCell,
+                                  isSelected && styles.propertyGridCellSelected,
+                                ]}
+                                onPress={() => handleTogglePropertyImage(item)}
+                              >
+                                <Image source={{ uri: item.uri }} style={styles.propertyGridImage} resizeMode="cover" />
+                                <View style={[styles.propertyCheckCircle, isSelected && styles.propertyCheckCircleSelected]}>
+                                  {isSelected && (
+                                    <MaterialCommunityIcons name="check" size={13} color="#FFFFFF" />
+                                  )}
+                                </View>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <View style={styles.emptyGalleryBox}>
+                          <MaterialCommunityIcons name="image-multiple-outline" size={36} color={colors.textMuted} />
+                          <Text style={styles.emptyGalleryTitle}>No Property Images Available</Text>
+                          <Text style={styles.emptyGallerySubtitle}>
+                            {selectedProperty
+                              ? `No photos attached to ${selectedProperty.address}.`
+                              : 'Please select a property in Step 1 to load its gallery.'}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                </>
               )}
             </View>
 
@@ -1272,6 +1366,11 @@ export default function CreatePostScreen() {
                           <MaterialCommunityIcons name="check-bold" size={10} color="#FFF" />
                         </View>
                       )}
+                      {(isTikTok || m.uri.endsWith('.mp4') || m.uri.endsWith('.mov')) && (
+                        <View style={styles.videoBadgeOverlay}>
+                          <MaterialCommunityIcons name="play-circle" size={24} color="#FFF" />
+                        </View>
+                      )}
                       <Pressable
                         style={styles.modernMediaRemoveBtn}
                         hitSlop={8}
@@ -1284,9 +1383,13 @@ export default function CreatePostScreen() {
                 </View>
               ) : (
                 <View style={styles.emptyAssetBox}>
-                  <MaterialCommunityIcons name="image-outline" size={32} color={colors.textMuted} />
-                  <Text style={styles.emptyAssetText}>No media assets in gallery</Text>
-                  <Text style={styles.emptyAssetSub}>Upload an image above or choose from Property Gallery</Text>
+                  <MaterialCommunityIcons name={isTikTok ? "video-outline" : "image-outline"} size={32} color={colors.textMuted} />
+                  <Text style={styles.emptyAssetText}>{isTikTok ? 'No video in gallery' : 'No media assets in gallery'}</Text>
+                  <Text style={styles.emptyAssetSub}>
+                    {isTikTok
+                      ? 'Upload an MP4 or MOV video above to publish to TikTok'
+                      : 'Upload an image above or choose from Property Gallery'}
+                  </Text>
                 </View>
               )}
             </View>
@@ -1778,21 +1881,21 @@ export default function CreatePostScreen() {
           <View style={styles.pickerSheet}>
             <View style={styles.sheetHeader}>
               <View style={styles.sheetKnob} />
-              <Text style={styles.sheetTitle}>Upload Asset</Text>
+              <Text style={styles.sheetTitle}>{isTikTok ? 'Upload Video for TikTok' : 'Upload Asset'}</Text>
             </View>
             <View style={styles.pickerOptions}>
               <Pressable style={styles.pickerOption} onPress={() => pickImage(true)}>
-                <View style={[styles.pickerIconContainer, { backgroundColor: '#F0FDFA' }]}>
-                  <MaterialCommunityIcons name="camera-outline" size={24} color="#0D9488" />
+                <View style={[styles.pickerIconContainer, { backgroundColor: isTikTok ? '#FEE2E2' : '#F0FDFA' }]}>
+                  <MaterialCommunityIcons name={isTikTok ? "video-outline" : "camera-outline"} size={24} color={isTikTok ? "#FE2C55" : "#0D9488"} />
                 </View>
-                <Text style={styles.pickerOptionText}>Take Photo</Text>
+                <Text style={styles.pickerOptionText}>{isTikTok ? 'Record Video' : 'Take Photo'}</Text>
               </Pressable>
               <View style={styles.pickerDivider} />
               <Pressable style={styles.pickerOption} onPress={() => pickImage(false)}>
                 <View style={[styles.pickerIconContainer, { backgroundColor: '#EFF6FF' }]}>
-                  <MaterialCommunityIcons name="image-multiple-outline" size={24} color="#2563EB" />
+                  <MaterialCommunityIcons name={isTikTok ? "file-video-outline" : "image-multiple-outline"} size={24} color="#2563EB" />
                 </View>
-                <Text style={styles.pickerOptionText}>Choose from Gallery</Text>
+                <Text style={styles.pickerOptionText}>{isTikTok ? 'Choose Video from Gallery' : 'Choose from Gallery'}</Text>
               </Pressable>
             </View>
             <Pressable
@@ -2068,6 +2171,31 @@ function getStyles(colors: any, theme?: string) {
     modernMediaImage: { width: '100%', height: '100%' },
     modernMediaCheck: { position: 'absolute', top: 6, left: 6, width: 20, height: 20, borderRadius: 10, backgroundColor: colors.accentTeal, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#FFF', zIndex: 10 },
     modernMediaRemoveBtn: { position: 'absolute', top: 6, right: 6, width: 20, height: 20, borderRadius: 10, backgroundColor: '#EF4444', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#FFF', zIndex: 10 },
+    videoBadgeOverlay: {
+      position: 'absolute',
+      bottom: 6,
+      right: 6,
+      backgroundColor: 'rgba(0,0,0,0.6)',
+      borderRadius: 14,
+      padding: 2,
+      zIndex: 9,
+    },
+    tiktokBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: '#FFE4E6',
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: '#FECDD3',
+    },
+    tiktokBadgeText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: '#E11D48',
+    },
     emptyAssetBox: { backgroundColor: colors.surfaceSoft, borderRadius: 16, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderColor: colors.cardBorder, borderStyle: 'dashed' },
     emptyAssetText: { fontSize: 13, fontWeight: '700', color: colors.textPrimary },
     emptyAssetSub: { fontSize: 11.5, fontWeight: '500', color: colors.textMuted, textAlign: 'center' },

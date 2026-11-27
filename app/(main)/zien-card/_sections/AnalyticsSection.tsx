@@ -11,7 +11,7 @@ import {
     Text,
     View,
 } from 'react-native';
-import { BarGroup, CartesianChart, Line, Area, useChartPressState } from 'victory-native';
+import { BarGroup, CartesianChart, Line, Area } from 'victory-native';
 import { LinearGradient, vec } from '@shopify/react-native-skia';
 
 
@@ -88,35 +88,8 @@ export function AnalyticsSection({ onSectionChange, activeCard, accessToken }: A
   const [monthlyChartPoints, setMonthlyChartPoints] = useState<MonthlyPoints | null>(null);
   const [dailyChartPoints, setDailyChartPoints] = useState<DailyPoints | null>(null);
 
-  // Press state for monthly chart tooltip (bar chart — victory-native handles it)
-  const { state: monthlyPressState, isActive: isMonthlyActive } = useChartPressState({
-    x: "",
-    y: { views: 0, leads: 0, saves: 0, clicks: 0 }
-  });
-
-
-  const [activeMonthlyPoint, setActiveMonthlyPoint] = useState<{ x: string; views: number; leads: number; saves: number; clicks: number } | null>(null);
+  const [activeMonthlyPoint, setActiveMonthlyPoint] = useState<{ x: string; views: number; leads: number; saves: number; clicks: number; idx: number } | null>(null);
   const [activeDailyPoint, setActiveDailyPoint] = useState<{ x: string; views: number; leads: number; saves: number; clicks: number } | null>(null);
-
-  const activeX = monthlyPressState.x.value;
-  const activeViews = monthlyPressState.y.views.value.value;
-  const activeLeads = monthlyPressState.y.leads.value.value;
-  const activeSaves = monthlyPressState.y.saves.value.value;
-  const activeClicks = monthlyPressState.y.clicks.value.value;
-
-  useEffect(() => {
-    if (isMonthlyActive && activeX) {
-      setActiveMonthlyPoint({
-        x: String(activeX),
-        views: Number(activeViews || 0),
-        leads: Number(activeLeads || 0),
-        saves: Number(activeSaves || 0),
-        clicks: Number(activeClicks || 0)
-      });
-    } else {
-      setActiveMonthlyPoint(null);
-    }
-  }, [isMonthlyActive, activeX, activeViews, activeLeads, activeSaves, activeClicks]);
 
 
   useEffect(() => {
@@ -199,6 +172,48 @@ export function AnalyticsSection({ onSectionChange, activeCard, accessToken }: A
     }
     return months;
   }, [data]);
+
+  // ── Pure-JS touch tooltip for monthly chart (matching Web UI) ──
+  const [monthlyChartWidth, setMonthlyChartWidth] = useState(0);
+  const monthlyChartWidthRef = React.useRef(0);
+  const monthlyChartDataRef = React.useRef(monthlyChartData);
+  useEffect(() => { monthlyChartDataRef.current = monthlyChartData; }, [monthlyChartData]);
+
+  const resolveMonthlyPoint = useCallback((locationX: number, isGrant = false) => {
+    const w = monthlyChartWidthRef.current;
+    if (w === 0) return;
+    const PADDING = 24;
+    const usableW = w - PADDING * 2;
+    const dataList = monthlyChartDataRef.current;
+    const numPts = dataList.length;
+    if (numPts === 0) return;
+    const idx = Math.max(0, Math.min(numPts - 1,
+      Math.round(((locationX - PADDING) / usableW) * (numPts - 1))
+    ));
+    const pt = dataList[idx];
+    if (pt) {
+      setActiveMonthlyPoint(prev => {
+        if (isGrant && prev && prev.idx === idx) {
+          return null;
+        }
+        return {
+          x: pt.label,
+          views: pt.views,
+          leads: pt.leads,
+          saves: pt.saves,
+          clicks: pt.clicks,
+          idx,
+        };
+      });
+    }
+  }, []);
+
+  const monthlyPanResponder = React.useMemo(() => ({
+    onStartShouldSetResponder: () => true,
+    onMoveShouldSetResponder: () => true,
+    onResponderGrant: (e: any) => resolveMonthlyPoint(e.nativeEvent.locationX, true),
+    onResponderMove: (e: any) => resolveMonthlyPoint(e.nativeEvent.locationX, false),
+  }), [resolveMonthlyPoint]);
 
   const dailyChartData = useMemo(() => {
     const daysToShow = 14;
@@ -303,14 +318,7 @@ export function AnalyticsSection({ onSectionChange, activeCard, accessToken }: A
       {/* Monthly Growth */}
       <View style={styles.chartCard}>
         <View style={styles.chartHeader}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.chartLabel}>Monthly Growth (Last 6 Months)</Text>
-            {activeMonthlyPoint && (
-              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textPrimary, marginTop: 4 }}>
-                {activeMonthlyPoint.x}: <Text style={{ color: '#3B82F6' }}>{activeMonthlyPoint.views} Views</Text> • <Text style={{ color: '#10B981' }}>{activeMonthlyPoint.leads} Leads</Text> • <Text style={{ color: '#F59E0B' }}>{activeMonthlyPoint.saves} Saves</Text> • <Text style={{ color: '#8B5CF6' }}>{activeMonthlyPoint.clicks} Clicks</Text>
-              </Text>
-            )}
-          </View>
+          <Text style={styles.chartLabel}>Monthly Growth (Last 6 Months)</Text>
           <View style={[styles.legendRow, { flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, maxWidth: '60%' }]}>
             <View style={styles.legendItem}>
               <View style={[styles.legendDot, { backgroundColor: '#3B82F6' }]} />
@@ -331,13 +339,20 @@ export function AnalyticsSection({ onSectionChange, activeCard, accessToken }: A
           </View>
         </View>
 
-        <View style={{ height: 180, width: '100%', position: 'relative' }}>
+        <View
+          style={{ height: 180, width: '100%', position: 'relative' }}
+          onLayout={(e) => {
+            const w = e.nativeEvent.layout.width;
+            setMonthlyChartWidth(w);
+            monthlyChartWidthRef.current = w;
+          }}
+          {...monthlyPanResponder}
+        >
           <CartesianChart
             data={monthlyChartData}
             xKey="label"
             yKeys={["views", "leads", "saves", "clicks"]}
             domainPadding={{ left: 24, right: 24, top: 30, bottom: 20 }}
-            chartPressState={monthlyPressState}
           >
             {({ points, chartBounds }) => (
               <>
@@ -441,6 +456,39 @@ export function AnalyticsSection({ onSectionChange, activeCard, accessToken }: A
                   </React.Fragment>
                 );
               })}
+            </View>
+          )}
+
+          {/* Interactive Web UI-matched Tooltip Popover */}
+          {activeMonthlyPoint && (
+            <View
+              style={[
+                styles.monthlyTooltipPopover,
+                {
+                  top: 8,
+                  left: activeMonthlyPoint.idx >= 3 ? 12 : undefined,
+                  right: activeMonthlyPoint.idx < 3 ? 12 : undefined,
+                }
+              ]}
+              pointerEvents="none"
+            >
+              <Text style={styles.monthlyTooltipTitle}>{activeMonthlyPoint.x}</Text>
+              <View style={styles.monthlyTooltipRow}>
+                <Text style={[styles.monthlyTooltipLabel, { color: '#F59E0B' }]}>Contact Saves : </Text>
+                <Text style={[styles.monthlyTooltipVal, { color: '#F59E0B' }]}>{activeMonthlyPoint.saves}</Text>
+              </View>
+              <View style={styles.monthlyTooltipRow}>
+                <Text style={[styles.monthlyTooltipLabel, { color: '#10B981' }]}>Lead Enquiries : </Text>
+                <Text style={[styles.monthlyTooltipVal, { color: '#10B981' }]}>{activeMonthlyPoint.leads}</Text>
+              </View>
+              <View style={styles.monthlyTooltipRow}>
+                <Text style={[styles.monthlyTooltipLabel, { color: '#8B5CF6' }]}>Link Clicks : </Text>
+                <Text style={[styles.monthlyTooltipVal, { color: '#8B5CF6' }]}>{activeMonthlyPoint.clicks}</Text>
+              </View>
+              <View style={styles.monthlyTooltipRow}>
+                <Text style={[styles.monthlyTooltipLabel, { color: '#3B82F6' }]}>Page Views : </Text>
+                <Text style={[styles.monthlyTooltipVal, { color: '#3B82F6' }]}>{activeMonthlyPoint.views}</Text>
+              </View>
             </View>
           )}
         </View>
@@ -827,6 +875,40 @@ const getStyles = (colors: any) => StyleSheet.create({
   },
   sumLabel: { fontSize: 10, fontWeight: '800', color: colors.textSecondary },
   sumValue: { fontSize: 18, fontWeight: '900', color: colors.textPrimary, marginTop: 4 },
+  monthlyTooltipPopover: {
+    position: 'absolute',
+    backgroundColor: colors.cardBackground,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 6,
+    zIndex: 100,
+  },
+  monthlyTooltipTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: colors.textPrimary,
+    marginBottom: 6,
+  },
+  monthlyTooltipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 3,
+  },
+  monthlyTooltipLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  monthlyTooltipVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
   main: { flex: 1 },
   loadingText: { fontSize: 14, fontWeight: '600' }
 });

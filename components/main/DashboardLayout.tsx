@@ -1,6 +1,8 @@
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
-import { useMyMenus } from '@/hooks/useMyMenus';
+import { useMyMenus, AGENCY_MENU_ITEMS, STATIC_MENU_ITEMS } from '@/hooks/useMyMenus';
+import { useProfile } from '@/hooks/useProfile';
+import { isAgencyRole } from '@/services/authService';
 import { getTeamBrandingSettings } from '@/services/dashboardService';
 import { useQuery } from '@tanstack/react-query';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -40,9 +42,11 @@ export function DashboardLayout({
   customBackground,
   customHeaderBackground,
   backToMainRoute,
-  isAgency = false,
+  isAgency: propIsAgency,
 }: DashboardLayoutProps) {
-  const { accessToken } = useAuth();
+  const { accessToken, userRole, isAgency: authIsAgency } = useAuth();
+  const { data: profile } = useProfile();
+  const isAgency = propIsAgency !== undefined ? propIsAgency : (authIsAgency || isAgencyRole(userRole, profile));
   const { colors, theme, setBranding } = useAppTheme();
   const styles = getStyles(colors);
   const insets = useSafeAreaInsets();
@@ -52,8 +56,10 @@ export function DashboardLayout({
   // Fetch dynamic menu items from the API hook
   const { data: dynamicMenuItems, isLoading: isMenusLoading } = useMyMenus();
 
-  // If agency page, keep agency menu items. Otherwise, use dynamic menus (fall back to static menu items if loading/error/empty)
-  const finalMenuItems = isAgency ? menuItems : (dynamicMenuItems && dynamicMenuItems.length > 0 ? dynamicMenuItems : menuItems);
+  const isAgencyMenu = Array.isArray(menuItems) && menuItems.length > 0 && String(menuItems[0]?.route || '').includes('agency');
+  const finalMenuItems = isAgency
+    ? (menuItems && menuItems.length > 0 && menuItems !== STATIC_MENU_ITEMS && isAgencyMenu ? menuItems : AGENCY_MENU_ITEMS)
+    : (dynamicMenuItems && dynamicMenuItems.length > 0 ? dynamicMenuItems : menuItems);
 
   const { data: brandingData } = useQuery({
     queryKey: ['teamBrandingSettings'],

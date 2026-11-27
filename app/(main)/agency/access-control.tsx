@@ -656,7 +656,7 @@ export default function AccessControl() {
             customLogo={<AgencyLogo />}
             customBackground={AGENCY_BG}
             customHeaderBackground={colors.cardBackground}
-            backToMainRoute="/(main)/dashboard"
+            backToMainRoute="/(main)/agency"
             isAgency={true}
         >
             {toast.visible && (

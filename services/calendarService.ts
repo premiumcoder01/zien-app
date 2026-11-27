@@ -254,7 +254,58 @@ export const getBackendCalendarStatus = async (token: string): Promise<BackendCa
   if (!response.ok) {
     throw new Error(json.message || 'Failed to fetch calendar status');
   }
-  return json.data;
+
+  const raw = json.data !== undefined && json.data !== null ? json.data : json;
+  if (typeof raw !== 'object' || raw === null) {
+    const isConn = Boolean(raw);
+    return {
+      connected: isConn,
+      googleConnected: isConn,
+      microsoftConnected: false,
+      appleConnected: false,
+    };
+  }
+
+  const provider = (raw.provider || raw.type || raw.source || raw.activeProvider || raw.calendarProvider || '').toString().toLowerCase().trim();
+
+  let googleConnected = false;
+  let microsoftConnected = false;
+  let appleConnected = false;
+
+  // 1. Explicit provider check from backend
+  if (provider === 'google' || provider === 'gmail') {
+    googleConnected = raw.connected !== false && raw.status !== false;
+  } else if (provider === 'microsoft' || provider === 'outlook' || provider === 'office365') {
+    microsoftConnected = raw.connected !== false && raw.status !== false;
+  } else if (provider === 'apple' || provider === 'icloud') {
+    appleConnected = raw.connected !== false && raw.status !== false;
+  } else {
+    // 2. Specific boolean flags from backend (Strict mutual exclusivity)
+    const rawGoogle = raw.googleConnected === true || raw.google_connected === true || raw.is_google_connected === true || raw.isGoogleConnected === true;
+    const rawMicrosoft = raw.microsoftConnected === true || raw.microsoft_connected === true || raw.outlookConnected === true || raw.outlook_connected === true || raw.is_microsoft_connected === true;
+    const rawApple = raw.appleConnected === true || raw.apple_connected === true || raw.icloudConnected === true || raw.icloud_connected === true || raw.is_apple_connected === true;
+
+    if (rawGoogle) {
+      googleConnected = true;
+    } else if (rawMicrosoft) {
+      microsoftConnected = true;
+    } else if (rawApple) {
+      appleConnected = true;
+    } else if (raw.connected === true || raw.is_connected === true) {
+      googleConnected = true; // Fallback default if generic connected=true
+    }
+  }
+
+  const connected = googleConnected || microsoftConnected || appleConnected;
+
+  return {
+    connected,
+    googleConnected,
+    microsoftConnected,
+    appleConnected,
+    googleExpiresAt: raw.googleExpiresAt || raw.google_expires_at || raw.expiresAt || raw.expires_at,
+    microsoftExpiresAt: raw.microsoftExpiresAt || raw.microsoft_expires_at,
+  };
 };
 
 export const getGoogleCalendarAuthUrl = async (token: string): Promise<string> => {
@@ -475,6 +526,20 @@ export const connectAppleCalendar = async (
   appleId: string,
   appSpecificPassword: string
 ): Promise<any> => {
+  const cleanId = appleId.trim();
+  let cleanPassword = appSpecificPassword.trim().replace(/\s+/g, '').toLowerCase();
+
+  // If 16 characters without hyphens are provided, format into xxxx-xxxx-xxxx-xxxx
+  if (!cleanPassword.includes('-') && cleanPassword.length === 16) {
+    cleanPassword = `${cleanPassword.slice(0, 4)}-${cleanPassword.slice(4, 8)}-${cleanPassword.slice(8, 12)}-${cleanPassword.slice(12, 16)}`;
+  }
+
+  console.log('[AppleConnect] Attempting connect:', {
+    appleId: cleanId,
+    passwordLength: cleanPassword.length,
+    hasHyphens: cleanPassword.includes('-'),
+  });
+
   const response = await fetch(`${API_BASE_URL}/solo/calendar/apple/connect`, {
     method: 'POST',
     headers: {
@@ -483,8 +548,13 @@ export const connectAppleCalendar = async (
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      appleId,
-      appSpecificPassword,
+      appleId: cleanId,
+      apple_id: cleanId,
+      email: cleanId,
+      appleEmail: cleanId,
+      appPassword: cleanPassword,
+      appSpecificPassword: cleanPassword,
+      password: cleanPassword,
     }),
   });
   const json = await response.json();

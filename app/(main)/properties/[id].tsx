@@ -11,6 +11,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
+  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -178,6 +179,9 @@ export default function PropertyDetailScreen() {
           zienAvm: '$734,020',
           walkScore: walkData.score,
           walkLabel: walkData.label,
+          transitScore: walkData.transitScore,
+          bikeScore: walkData.bikeScore,
+          locationInsight: walkData.locationInsight,
           coordinates: { latitude: coords[1], longitude: coords[0] },
           // Nested Data
           appliances: d.Appliances || d.appliances || [],
@@ -526,6 +530,39 @@ export default function PropertyDetailScreen() {
 
           <View style={styles.locationCard}>
             <Text style={styles.sectionHead}>LOCATION ANALYSIS</Text>
+            
+            {/* Embedded Google Map Preview */}
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPress={() => setShowMap(true)}
+              style={styles.mapPreviewContainer}
+            >
+              <MapView
+                provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : PROVIDER_DEFAULT}
+                style={styles.mapPreview}
+                region={{
+                  latitude: property.coordinates?.latitude || 29.74878,
+                  longitude: property.coordinates?.longitude || -95.399529,
+                  latitudeDelta: 0.015,
+                  longitudeDelta: 0.015,
+                }}
+                scrollEnabled={false}
+                zoomEnabled={false}
+                rotateEnabled={false}
+                pitchEnabled={false}
+                pointerEvents="none"
+              >
+                <Marker
+                  coordinate={{
+                    latitude: property.coordinates?.latitude || 29.74878,
+                    longitude: property.coordinates?.longitude || -95.399529,
+                  }}
+                  pinColor="#EF4444"
+                  title={property.address}
+                />
+              </MapView>
+            </TouchableOpacity>
+
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 12 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <MaterialCommunityIcons name="map-marker-outline" size={24} color={colors.textPrimary} />
@@ -536,7 +573,14 @@ export default function PropertyDetailScreen() {
               </View>
               <Text style={{ fontSize: 10, fontWeight: '900', color: colors.accentTeal }}>{property.walkLabel}</Text>
             </View>
-            <TouchableOpacity style={styles.mapBtn} onPress={() => setShowMap(true)}><Text style={styles.mapBtnText}>View Neighborhood Map</Text></TouchableOpacity>
+
+            <TouchableOpacity 
+              style={styles.mapBtn} 
+              onPress={() => setShowMap(true)}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.mapBtnText}>View Larger Map</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </ScrollView>
@@ -658,14 +702,25 @@ export default function PropertyDetailScreen() {
 function NeighborhoodMapModal({ visible, onClose, property }: { visible: boolean; onClose: () => void; property: any }) {
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
+  const mapRef = useRef<MapView>(null);
 
-  const initialRegion = {
-    latitude: property?.coordinates?.latitude || 29.74878,
-    longitude: property?.coordinates?.longitude || -95.399529,
-    latitudeDelta: 0.005,
-    longitudeDelta: 0.005,
-  };
+  const lat = property?.coordinates?.latitude || 29.74878;
+  const lng = property?.coordinates?.longitude || -95.399529;
 
+  const targetRegion = useMemo(() => ({
+    latitude: lat,
+    longitude: lng,
+    latitudeDelta: 0.015,
+    longitudeDelta: 0.015,
+  }), [lat, lng]);
+
+  useEffect(() => {
+    if (visible && mapRef.current && lat && lng) {
+      setTimeout(() => {
+        mapRef.current?.animateToRegion(targetRegion, 350);
+      }, 150);
+    }
+  }, [visible, targetRegion, lat, lng]);
 
   const styles = StyleSheet.create({
     modal: { flex: 1, backgroundColor: colors.cardBackground },
@@ -683,7 +738,18 @@ function NeighborhoodMapModal({ visible, onClose, property }: { visible: boolean
     map: { width: "100%", height: 380 },
     infoBox: { padding: 20 },
     addressText: { fontSize: 16, fontWeight: '800', color: colors.textPrimary },
-    coordsText: { fontSize: 12, color: colors.textMuted, marginTop: 4 }
+    coordsText: { fontSize: 12, color: colors.textMuted, marginTop: 4 },
+    openMapsBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      backgroundColor: colors.surfaceIcon,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.cardBorder,
+    },
+    openMapsText: { fontSize: 12, fontWeight: '800', color: colors.accentTeal }
   });
 
   return (
@@ -695,53 +761,67 @@ function NeighborhoodMapModal({ visible, onClose, property }: { visible: boolean
         </View>
         <ScrollView showsVerticalScrollIndicator={false}>
           <MapView
+            ref={mapRef}
             scrollEnabled
             showsCompass
-            followsUserLocation
             showsScale
-            provider={
-              Platform.OS === 'android'
-                ? PROVIDER_GOOGLE
-                : PROVIDER_DEFAULT
-            }
+            provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : PROVIDER_DEFAULT}
             style={styles.map}
-            initialRegion={initialRegion}
+            initialRegion={targetRegion}
             mapType="standard"
-            showsUserLocation={true}
-            onMapReady={() => console.log('Map is ready and initialized')}
-            onRegionChangeComplete={(reg) => console.log('Region change complete:', reg)}
+            onMapReady={() => {
+              if (lat && lng) {
+                mapRef.current?.animateToRegion(targetRegion, 300);
+              }
+            }}
           >
             <Marker
-              key={`marker-${property?.id}`}
+              key={`marker-${property?.id || lat}-${lng}`}
               coordinate={{
-                latitude: property?.coordinates?.latitude || 29.74878,
-                longitude: property?.coordinates?.longitude || -95.399529,
+                latitude: lat,
+                longitude: lng,
               }}
+              pinColor="#EF4444"
               title={property?.address}
               tracksViewChanges={false}
-            >
-              <View style={{ padding: 5 }}>
-                <View style={{ backgroundColor: colors.accentTeal, padding: 5, borderRadius: 20, borderWidth: 2, borderColor: '#FFF', elevation: 5 }}>
-                  <MaterialCommunityIcons name="home" size={15} color="#FFF" />
-                </View>
-              </View>
-            </Marker>
+            />
           </MapView>
 
           <View style={styles.infoBox}>
-            <Text style={styles.addressText}>{property?.address}</Text>
-            <Text style={styles.coordsText}>LAT: {property?.coordinates?.latitude} / LONG: {property?.coordinates?.longitude}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <Text style={styles.addressText}>{property?.address}</Text>
+                <Text style={styles.coordsText}>LAT: {lat} / LONG: {lng}</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.openMapsBtn}
+                onPress={() => {
+                  const label = encodeURIComponent(property?.address || 'Property Location');
+                  const url = Platform.select({
+                    ios: `maps:0,0?q=${label}@${lat},${lng}`,
+                    android: `geo:0,0?q=${lat},${lng}(${label})`,
+                  }) || `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+                  Linking.openURL(url).catch(() => {
+                    Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`);
+                  });
+                }}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons name="map-marker-radius" size={16} color={colors.accentTeal} style={{ marginRight: 4 }} />
+                <Text style={styles.openMapsText}>Open Maps</Text>
+              </TouchableOpacity>
+            </View>
 
             <View style={{ marginTop: 24 }}>
-              <ScoreRow label="Walk Score" value={property?.walkScore || 88} color={colors.accentTeal} />
-              <ScoreRow label="Transit Score" value={property?.transitScore || 72} color="#8B5CF6" />
-              <ScoreRow label="Bike Score" value={property?.bikeScore || 65} color="#EC4899" />
+              <ScoreRow label="Walk Score" value={property?.walkScore ?? 70} color={colors.accentTeal} />
+              <ScoreRow label="Transit Score" value={property?.transitScore ?? 50} color="#8B5CF6" />
+              <ScoreRow label="Bike Score" value={property?.bikeScore ?? 50} color="#EC4899" />
             </View>
 
             <View style={{ marginTop: 24, padding: 16, backgroundColor: colors.surfaceIcon, borderRadius: 16 }}>
               <Text style={{ fontSize: 12, fontWeight: '800', color: colors.textPrimary, marginBottom: 8 }}>LOCATION INSIGHT</Text>
               <Text style={{ fontSize: 13, color: colors.textSecondary, lineHeight: 18 }}>
-                This property is located in the Montrose district, known for its mix of new developments and historic charm. With an 88 walk score, most errands can be accomplished on foot.
+                {property?.locationInsight || `This property is located in ${property?.address || 'the area'}. With a walk score of ${property?.walkScore ?? 70}, errands may require transportation.`}
               </Text>
             </View>
           </View>
@@ -848,6 +928,19 @@ function getStyles(colors: any) {
     },
     locationCard: { backgroundColor: colors.cardBackground, borderRadius: 24, padding: 20, marginBottom: 16, borderWidth: 1, borderColor: colors.cardBorder },
     sectionHead: { fontSize: 10, fontWeight: '900', color: colors.textMuted, letterSpacing: 1 },
+    mapPreviewContainer: {
+      height: 160,
+      borderRadius: 16,
+      overflow: 'hidden',
+      marginTop: 12,
+      backgroundColor: colors.surfaceIcon,
+      borderWidth: 1,
+      borderColor: colors.cardBorder,
+    },
+    mapPreview: {
+      width: '100%',
+      height: '100%',
+    },
     mapBtn: { marginTop: 16, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.cardBorder, alignItems: 'center' },
     mapBtnText: { fontSize: 13, fontWeight: '800', color: colors.textPrimary },
     syndicationCard: {

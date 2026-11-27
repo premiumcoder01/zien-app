@@ -21,7 +21,7 @@ import * as Clipboard from 'expo-clipboard';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { WebView } from 'react-native-webview';
+import * as WebBrowser from 'expo-web-browser';
 import {
   ActivityIndicator,
   Alert,
@@ -185,12 +185,7 @@ export default function CalendarScreen() {
   const [backendTasks, setBackendTasks] = useState<BackendTask[]>([]);
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
 
-  // OAuth In-App WebView state for Google & Microsoft
-  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
-  const [showOAuthWebView, setShowOAuthWebView] = useState(false);
-  const [connectingProvider, setConnectingProvider] = useState<'Google' | 'Microsoft' | null>(null);
-  const [isExchangingOAuth, setIsExchangingOAuth] = useState(false);
-  const isHandlingOAuthRef = useRef<boolean>(false);
+  // Background polling ref during OAuth
   const oauthPollingRef = useRef<any>(null);
 
   // Toast State
@@ -273,22 +268,22 @@ export default function CalendarScreen() {
     try {
       // 1. Fetch backend calendar connection status
       const statusData = await getBackendCalendarStatus(accessToken);
-      const googleConnected = statusData?.googleConnected === true;
-      const microsoftConnected = statusData?.microsoftConnected === true;
-      const appleConnected = statusData?.appleConnected === true;
-      const connected = googleConnected || microsoftConnected || appleConnected;
+      const isGoogle = statusData?.googleConnected === true;
+      const isMicrosoft = !isGoogle && statusData?.microsoftConnected === true;
+      const isApple = !isGoogle && !isMicrosoft && statusData?.appleConnected === true;
+      const isAnyConnected = isGoogle || isMicrosoft || isApple;
 
-      setIsConnected(connected);
-      setIsGoogleConnected(googleConnected);
-      setIsMicrosoftConnected(microsoftConnected);
-      setIsAppleConnected(appleConnected);
+      setIsConnected(isAnyConnected);
+      setIsGoogleConnected(isGoogle);
+      setIsMicrosoftConnected(isMicrosoft);
+      setIsAppleConnected(isApple);
 
       // 2. Fetch events & tasks if connected, otherwise clear
-      if (connected) {
-        const events = await getBackendCalendarEvents(accessToken);
+      if (isAnyConnected) {
+        const events = await getBackendCalendarEvents(accessToken).catch(() => []);
         setBackendEvents(events);
 
-        const tasksData = await getBackendCalendarTasks(accessToken);
+        const tasksData = await getBackendCalendarTasks(accessToken).catch(() => []);
         setBackendTasks(tasksData);
       } else {
         setBackendEvents([]);
@@ -305,6 +300,14 @@ export default function CalendarScreen() {
     loadSyncSettingsAndEvents();
   }, [loadSyncSettingsAndEvents]);
 
+  // Warm-up WebBrowser for native in-app OAuth
+  useEffect(() => {
+    WebBrowser.warmUpAsync().catch(() => {});
+    return () => {
+      WebBrowser.coolDownAsync().catch(() => {});
+    };
+  }, []);
+
   // Clear any pending toast auto-hide timer on unmount.
   useEffect(() => {
     return () => {
@@ -320,162 +323,158 @@ export default function CalendarScreen() {
     }
   }, []);
 
-  const completeOAuthConnection = useCallback(async (provider: 'Google' | 'Microsoft') => {
-    if (!accessToken || isHandlingOAuthRef.current) return;
-    isHandlingOAuthRef.current = true;
-    stopOAuthPolling();
-    setShowOAuthWebView(false);
-    setIsExchangingOAuth(true);
-
-    try {
-      // Retry checking backend status up to 6 times with 1.2s intervals
-      let isConnectedSuccess = false;
-      for (let attempt = 0; attempt < 6; attempt++) {
-        await new Promise(r => setTimeout(r, 1200));
-        const statusData = await getBackendCalendarStatus(accessToken).catch(() => null);
-        if (statusData) {
-          const googleConnected = statusData.googleConnected === true;
-          const microsoftConnected = statusData.microsoftConnected === true;
-          const appleConnected = statusData.appleConnected === true;
-
-          if ((provider === 'Google' && googleConnected) || (provider === 'Microsoft' && microsoftConnected)) {
-            isConnectedSuccess = true;
-            setIsConnected(true);
-            setIsGoogleConnected(googleConnected);
-            setIsMicrosoftConnected(microsoftConnected);
-            setIsAppleConnected(appleConnected);
-            break;
-          }
-        }
-      }
-
-      await loadSyncSettingsAndEvents();
-      if (isConnectedSuccess) {
-        showToast(`${provider === 'Google' ? 'Google Calendar' : 'Microsoft Outlook'} connected successfully`, 'success');
-      } else {
-        // Optimistic refresh
-        const fallbackStatus = await getBackendCalendarStatus(accessToken).catch(() => null);
-        const googleOk = fallbackStatus?.googleConnected === true;
-        const msOk = fallbackStatus?.microsoftConnected === true;
-        if (googleOk || msOk) {
-          setIsConnected(true);
-          setIsGoogleConnected(googleOk);
-          setIsMicrosoftConnected(msOk);
-          showToast(`${provider === 'Google' ? 'Google Calendar' : 'Microsoft Outlook'} connected successfully`, 'success');
-        } else {
-          showToast('Calendar connection updated. Refreshing events...', 'success');
-        }
-      }
-    } catch (err) {
-      console.error('Failed to complete OAuth calendar connection:', err);
-    } finally {
-      setIsExchangingOAuth(false);
-      setConnectingProvider(null);
-      setOauthUrl(null);
-      isHandlingOAuthRef.current = false;
-    }
-  }, [accessToken, stopOAuthPolling, loadSyncSettingsAndEvents]);
-
-  const checkAndHandleOAuthCallback = useCallback((url: string, provider: 'Google' | 'Microsoft'): boolean => {
-    if (!url) return false;
-    const urlLower = url.toLowerCase();
-
-    const hasCode = /[?&]code=([^&#]+)/.test(url);
-    const isCallbackEndpoint = urlLower.includes('/calendar/google/callback') ||
-                               urlLower.includes('/calendar/microsoft/callback') ||
-                               urlLower.includes('/solo/calendar/google') ||
-                               urlLower.includes('/solo/calendar/microsoft');
-    const isWebRedirect = urlLower.includes('zien.ai/calendar') ||
-                          urlLower.includes('zien.ai/login') ||
-                          urlLower.includes('zien.ai/social') ||
-                          urlLower.includes('zien.ai/auth');
-    const isSuccess = urlLower.includes('success=true') || urlLower.includes('connected=true') || urlLower.includes('status=success');
-
-    if (hasCode || isCallbackEndpoint || isWebRedirect || isSuccess) {
-      if (!isHandlingOAuthRef.current) {
-        completeOAuthConnection(provider);
-      }
-      return true;
-    }
-    return false;
-  }, [completeOAuthConnection]);
-
   const handleConnectGoogle = async () => {
     if (!accessToken) return;
     setIsLoadingEvents(true);
-    isHandlingOAuthRef.current = false;
     stopOAuthPolling();
 
     try {
       const url = await getGoogleCalendarAuthUrl(accessToken);
-      if (url) {
-        setOauthUrl(url);
-        setConnectingProvider('Google');
-        setShowOAuthWebView(true);
-
-        // Start background polling while OAuth webview is open
-        oauthPollingRef.current = setInterval(async () => {
-          try {
-            const statusData = await getBackendCalendarStatus(accessToken);
-            if (statusData?.googleConnected === true && !isHandlingOAuthRef.current) {
-              completeOAuthConnection('Google');
-            }
-          } catch (_) {}
-        }, 1500);
-      } else {
+      if (!url) {
         Alert.alert('Error', 'Failed to retrieve Google Calendar connection URL.');
+        return;
+      }
+
+      console.log('[GoogleConnect] Launching WebBrowser with URL:', url);
+      let isConnectedSuccess = false;
+
+      // Start background polling while browser is open
+      oauthPollingRef.current = setInterval(async () => {
+        try {
+          const statusData = await getBackendCalendarStatus(accessToken);
+          if (statusData?.googleConnected === true) {
+            isConnectedSuccess = true;
+            stopOAuthPolling();
+            await WebBrowser.dismissBrowser().catch(() => {});
+            setIsConnected(true);
+            setIsGoogleConnected(true);
+            setIsMicrosoftConnected(false);
+            setIsAppleConnected(false);
+            await loadSyncSettingsAndEvents();
+            showToast('Google Calendar connected successfully', 'success');
+          }
+        } catch (_) {}
+      }, 1500);
+
+      // Open in secure native system in-app browser (SFSafariViewController / Custom Tabs)
+      await WebBrowser.openBrowserAsync(url, {
+        presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
+        dismissButtonStyle: 'close',
+      });
+
+      // Browser was closed (either by dismissBrowser() or user closed it)
+      stopOAuthPolling();
+
+      // Final status check if not already handled
+      if (!isConnectedSuccess) {
+        setIsLoadingEvents(true);
+        await new Promise(r => setTimeout(r, 1200));
+        const finalStatus = await getBackendCalendarStatus(accessToken).catch(() => null);
+        if (finalStatus?.googleConnected === true) {
+          setIsConnected(true);
+          setIsGoogleConnected(true);
+          setIsMicrosoftConnected(false);
+          setIsAppleConnected(false);
+          await loadSyncSettingsAndEvents();
+          showToast('Google Calendar connected successfully', 'success');
+        }
       }
     } catch (e: any) {
-      console.error('Failed to initiate calendar connection:', e);
+      console.error('Failed to initiate Google Calendar connection:', e);
       Alert.alert('Error', e.message || 'Failed to initiate Google Calendar connection.');
     } finally {
       setIsLoadingEvents(false);
+      stopOAuthPolling();
     }
   };
 
   const handleConnectMicrosoft = async () => {
     if (!accessToken) return;
     setIsLoadingEvents(true);
-    isHandlingOAuthRef.current = false;
     stopOAuthPolling();
 
     try {
       const url = await getMicrosoftCalendarAuthUrl(accessToken);
-      if (url) {
-        setOauthUrl(url);
-        setConnectingProvider('Microsoft');
-        setShowOAuthWebView(true);
-
-        // Start background polling while OAuth webview is open
-        oauthPollingRef.current = setInterval(async () => {
-          try {
-            const statusData = await getBackendCalendarStatus(accessToken);
-            if (statusData?.microsoftConnected === true && !isHandlingOAuthRef.current) {
-              completeOAuthConnection('Microsoft');
-            }
-          } catch (_) {}
-        }, 1500);
-      } else {
+      if (!url) {
         Alert.alert('Error', 'Failed to retrieve Microsoft Outlook connection URL.');
+        return;
+      }
+
+      console.log('[MicrosoftConnect] Launching WebBrowser with URL:', url);
+      let isConnectedSuccess = false;
+
+      // Start background polling while browser is open
+      oauthPollingRef.current = setInterval(async () => {
+        try {
+          const statusData = await getBackendCalendarStatus(accessToken);
+          if (statusData?.microsoftConnected === true) {
+            isConnectedSuccess = true;
+            stopOAuthPolling();
+            await WebBrowser.dismissBrowser().catch(() => {});
+            setIsConnected(true);
+            setIsMicrosoftConnected(true);
+            setIsGoogleConnected(false);
+            setIsAppleConnected(false);
+            await loadSyncSettingsAndEvents();
+            showToast('Microsoft Outlook connected successfully', 'success');
+          }
+        } catch (_) {}
+      }, 1500);
+
+      // Open in secure native system in-app browser (SFSafariViewController / Custom Tabs)
+      await WebBrowser.openBrowserAsync(url, {
+        presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
+        dismissButtonStyle: 'close',
+      });
+
+      // Browser was closed
+      stopOAuthPolling();
+
+      if (!isConnectedSuccess) {
+        setIsLoadingEvents(true);
+        await new Promise(r => setTimeout(r, 1200));
+        const finalStatus = await getBackendCalendarStatus(accessToken).catch(() => null);
+        if (finalStatus?.microsoftConnected === true) {
+          setIsConnected(true);
+          setIsMicrosoftConnected(true);
+          setIsGoogleConnected(false);
+          setIsAppleConnected(false);
+          await loadSyncSettingsAndEvents();
+          showToast('Microsoft Outlook connected successfully', 'success');
+        }
       }
     } catch (e: any) {
-      console.error('Failed to initiate calendar connection:', e);
+      console.error('Failed to initiate Microsoft Outlook connection:', e);
       Alert.alert('Error', e.message || 'Failed to initiate Microsoft Outlook connection.');
     } finally {
       setIsLoadingEvents(false);
+      stopOAuthPolling();
     }
   };
 
   const handleConnectApple = async () => {
     if (!accessToken) return;
-    if (!appleEmail.trim() || !appSpecificPassword.trim()) {
+    const cleanEmail = appleEmail.trim();
+    const rawPassword = appSpecificPassword.trim().replace(/\s+/g, '');
+    const strippedPassword = rawPassword.replace(/-/g, '');
+
+    if (!cleanEmail || !rawPassword) {
       Alert.alert('Validation Error', 'Please enter your Apple ID and App-Specific Password.');
+      return;
+    }
+
+    if (strippedPassword.length !== 16) {
+      Alert.alert(
+        'Invalid App-Specific Password',
+        `Apple App-Specific Passwords are always 16 letters (e.g. abcd-efgh-ijkl-mnop).\n\nYou entered ${strippedPassword.length} characters.\n\nPlease note: Your regular Apple ID password will NOT work. You must generate an App-Specific Password from account.apple.com.`
+      );
       return;
     }
 
     setIsConnectingApple(true);
     try {
-      await connectAppleCalendar(accessToken, appleEmail.trim(), appSpecificPassword.trim());
+      const res = await connectAppleCalendar(accessToken, cleanEmail, rawPassword);
+      console.log('[AppleConnect] Response:', res);
       
       // Close modal and clear inputs
       setAppleModalVisible(false);
@@ -488,11 +487,21 @@ export default function CalendarScreen() {
       setIsGoogleConnected(false);
       setIsMicrosoftConnected(false);
       
+      // Allow backend time to verify CalDAV credentials before refreshing
+      await new Promise(r => setTimeout(r, 1000));
       await loadSyncSettingsAndEvents();
       showToast('Apple iCloud connected successfully', 'success');
     } catch (e: any) {
       console.error('Failed to connect Apple Calendar:', e);
-      Alert.alert('Connection Failed', e.message || 'Please check your Apple ID and App-Specific Password.');
+      const isInvalidCreds = e.message?.toLowerCase().includes('invalid apple id') || e.message?.toLowerCase().includes('app-specific password');
+      if (isInvalidCreds) {
+        Alert.alert(
+          'Connection Failed',
+          'Apple rejected these credentials.\n\nPlease ensure:\n1. You are using an App-Specific Password from account.apple.com (your regular Apple ID password will not work).\n2. Your Apple ID email is correct.'
+        );
+      } else {
+        Alert.alert('Connection Failed', e.message || 'Please check your Apple ID and App-Specific Password.');
+      }
     } finally {
       setIsConnectingApple(false);
     }
@@ -2102,6 +2111,13 @@ export default function CalendarScreen() {
 
               {/* Body */}
               <View style={styles.appleModalBody}>
+                <View style={styles.appleInfoBox}>
+                  <MaterialCommunityIcons name="information" size={16} color={isDark ? '#93C5FD' : '#2563EB'} style={{ marginTop: 1 }} />
+                  <Text style={styles.appleInfoText}>
+                    Use an App-Specific Password from account.apple.com. Do not enter your regular Apple ID account password.
+                  </Text>
+                </View>
+
                 <View style={styles.appleFormSection}>
                   <Text style={styles.appleInputLabel}>Apple ID (Email) <Text style={{ color: '#EF4444' }}>*</Text></Text>
                   <TextInput
@@ -2111,6 +2127,7 @@ export default function CalendarScreen() {
                     value={appleEmail}
                     onChangeText={setAppleEmail}
                     autoCapitalize="none"
+                    autoCorrect={false}
                     keyboardType="email-address"
                   />
                 </View>
@@ -2120,12 +2137,13 @@ export default function CalendarScreen() {
                   <View style={styles.applePasswordInputContainer}>
                     <TextInput
                       style={styles.applePasswordInput}
-                      placeholder="••••••••••••••••"
+                      placeholder="xxxx-xxxx-xxxx-xxxx"
                       placeholderTextColor={colors.inputPlaceholder}
                       value={appSpecificPassword}
                       onChangeText={setAppSpecificPassword}
                       secureTextEntry={secureTextEntry}
                       autoCapitalize="none"
+                      autoCorrect={false}
                     />
                     <Pressable
                       onPress={() => setSecureTextEntry(!secureTextEntry)}
@@ -2138,16 +2156,42 @@ export default function CalendarScreen() {
                       />
                     </Pressable>
                   </View>
+                  {(() => {
+                    const stripped = appSpecificPassword.trim().replace(/[\s-]/g, '');
+                    if (!stripped) return null;
+                    const isValidLen = stripped.length === 16;
+                    return (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                        <MaterialCommunityIcons
+                          name={isValidLen ? 'check-circle' : 'alert-circle-outline'}
+                          size={14}
+                          color={isValidLen ? '#10B981' : '#F59E0B'}
+                        />
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: isValidLen ? '#10B981' : '#F59E0B' }}>
+                          {isValidLen
+                            ? 'Valid format (16 characters)'
+                            : `${stripped.length}/16 characters (Requires 16-character App-Specific Password)`}
+                        </Text>
+                      </View>
+                    );
+                  })()}
                 </View>
 
-                <Pressable
-                  onPress={() => Linking.openURL('https://support.apple.com/en-us/102654')}
-                  style={styles.appleHelpLink}
-                >
-                  <Text style={styles.appleHelpLinkText}>
-                    How to generate an App-Specific Password?
-                  </Text>
-                </Pressable>
+                <View style={styles.appleLinksRow}>
+                  <Pressable
+                    onPress={() => Linking.openURL('https://account.apple.com')}
+                    style={styles.appleAccountBtn}
+                  >
+                    <MaterialCommunityIcons name="open-in-new" size={14} color="#2563EB" />
+                    <Text style={styles.appleHelpLinkText}>Open account.apple.com</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => Linking.openURL('https://support.apple.com/en-us/102654')}
+                    style={styles.appleHelpLink}
+                  >
+                    <Text style={styles.appleHelpSubLinkText}>Guide / Help</Text>
+                  </Pressable>
+                </View>
               </View>
 
               {/* Actions */}
@@ -2176,120 +2220,6 @@ export default function CalendarScreen() {
             </View>
           </View>
         </KeyboardAvoidingView>
-      </Modal>
-
-      {/* OAuth WebView Modal for Google Calendar & Microsoft Outlook */}
-      <Modal visible={showOAuthWebView} animationType="slide" transparent={false}>
-        <View style={{ flex: 1, backgroundColor: colors.cardBackground, paddingTop: Math.max(insets.top, 20) }}>
-          <View style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            paddingHorizontal: 20,
-            paddingVertical: 14,
-            borderBottomWidth: 1,
-            borderBottomColor: colors.cardBorder,
-            backgroundColor: colors.cardBackground,
-          }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <MaterialCommunityIcons
-                name={connectingProvider === 'Google' ? 'google' : 'microsoft-outlook'}
-                size={22}
-                color={connectingProvider === 'Google' ? '#4285F4' : '#0078D4'}
-              />
-              <Text style={{ fontSize: 16, fontWeight: '800', color: colors.textPrimary }}>
-                {connectingProvider === 'Google' ? 'Connect Google Calendar' : 'Connect Microsoft Outlook'}
-              </Text>
-            </View>
-            <Pressable
-              onPress={() => {
-                stopOAuthPolling();
-                setShowOAuthWebView(false);
-                setConnectingProvider(null);
-                setOauthUrl(null);
-              }}
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                backgroundColor: colors.surfaceSoft,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <MaterialCommunityIcons name="close" size={20} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-          {!!oauthUrl && (
-            <WebView
-              source={{ uri: oauthUrl }}
-              userAgent={
-                Platform.OS === 'ios'
-                  ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
-                  : 'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
-              }
-              onShouldStartLoadWithRequest={(request) => {
-                const url = request.url || '';
-                if (connectingProvider && checkAndHandleOAuthCallback(url, connectingProvider)) {
-                  return false;
-                }
-                return true;
-              }}
-              onNavigationStateChange={(navState) => {
-                const url = navState.url || '';
-                if (connectingProvider) {
-                  checkAndHandleOAuthCallback(url, connectingProvider);
-                }
-              }}
-              onLoadStart={(syntheticEvent) => {
-                const url = syntheticEvent.nativeEvent?.url || '';
-                if (connectingProvider) {
-                  checkAndHandleOAuthCallback(url, connectingProvider);
-                }
-              }}
-              originWhitelist={['*']}
-              startInLoadingState={true}
-              incognito={false}
-              javaScriptEnabled={true}
-              domStorageEnabled={true}
-              setSupportMultipleWindows={false}
-              renderLoading={() => (
-                <View style={{
-                  position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                  alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cardBackground,
-                }}>
-                  <ActivityIndicator size="large" color={colors.accentTeal} />
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textSecondary, marginTop: 12 }}>
-                    Loading authentication...
-                  </Text>
-                </View>
-              )}
-            />
-          )}
-        </View>
-      </Modal>
-
-      {/* OAuth Verification & Code-Exchange Loading Modal */}
-      <Modal visible={isExchangingOAuth} transparent animationType="fade">
-        <View style={{
-          flex: 1, backgroundColor: 'rgba(0,0,0,0.6)',
-          alignItems: 'center', justifyContent: 'center', padding: 24,
-        }}>
-          <View style={{
-            width: '100%', maxWidth: 320, backgroundColor: colors.cardBackground,
-            borderRadius: 20, padding: 28, alignItems: 'center',
-            borderWidth: 1, borderColor: colors.cardBorder,
-            shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 16, elevation: 8,
-          }}>
-            <ActivityIndicator size="large" color={colors.accentTeal} />
-            <Text style={{ fontSize: 17, fontWeight: '900', color: colors.textPrimary, marginTop: 16, textAlign: 'center' }}>
-              Connecting Calendar...
-            </Text>
-            <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 6, textAlign: 'center', lineHeight: 18 }}>
-              Syncing events with Zien. Please wait a moment.
-            </Text>
-          </View>
-        </View>
       </Modal>
 
       {/* Custom Toast Notifications */}
@@ -4239,6 +4169,23 @@ function getStyles(colors: any) {
       paddingBottom: 24,
       gap: 16,
     },
+    appleInfoBox: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      backgroundColor: isDark ? 'rgba(37, 99, 235, 0.12)' : '#EFF6FF',
+      borderRadius: 12,
+      padding: 10,
+      gap: 8,
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(37, 99, 235, 0.25)' : '#DBEAFE',
+    },
+    appleInfoText: {
+      flex: 1,
+      fontSize: 12,
+      fontWeight: '600',
+      color: isDark ? '#93C5FD' : '#1E40AF',
+      lineHeight: 16,
+    },
     appleFormSection: {
       gap: 8,
     },
@@ -4274,14 +4221,30 @@ function getStyles(colors: any) {
     applePasswordToggle: {
       padding: 4,
     },
+    appleLinksRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 2,
+    },
+    appleAccountBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
     appleHelpLink: {
       alignSelf: 'flex-start',
-      marginTop: 2,
     },
     appleHelpLinkText: {
       fontSize: 13,
       fontWeight: '700',
       color: '#2563EB',
+    },
+    appleHelpSubLinkText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      textDecorationLine: 'underline',
     },
     appleModalActions: {
       flexDirection: 'row',

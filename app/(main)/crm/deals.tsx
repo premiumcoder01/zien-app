@@ -1,7 +1,7 @@
 import { PageHeader } from '@/components/ui/PageHeader';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
-import { CRMContact, CRMDeal, CRMPipeline, CRMStage, addCRMDeal, addCRMPipelineStage, deleteCRMPipelineStage, updateCRMPipelineStage, getCRMContacts, getCRMDeals, getCRMPipelines, updateCRMDealStage, deleteCRMDeal, getCRMAutomations, addCRMAutomation, deleteCRMAutomation, updateCRMAutomation } from '@/services/crmService';
+import { CRMContact, CRMDeal, CRMPipeline, CRMStage, addCRMDeal, addCRMPipelineStage, deleteCRMPipelineStage, updateCRMPipelineStage, getCRMContacts, getCRMDeals, getCRMPipelines, updateCRMDealStage, deleteCRMDeal, getCRMAutomations, addCRMAutomation, deleteCRMAutomation, updateCRMAutomation, CRMDealTrigger, getCRMDealTriggers, updateCRMDealTriggers } from '@/services/crmService';
 import { getProperties } from '@/services/propertyService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -65,12 +65,12 @@ export default function DealsScreen() {
         setActivePipeline(pipelines[0]);
       } else {
         const updated = pipelines.find(p => p.id === activePipeline.id);
-        if (updated) {
+        if (updated && updated.id !== activePipeline.id) {
           setActivePipeline(updated);
         }
       }
     }
-  }, [pipelines]);
+  }, [pipelines, activePipeline?.id]);
 
   const { data: contacts = [], isLoading: isLoadingContacts } = useQuery({
     queryKey: ['crmContacts', accessToken],
@@ -261,21 +261,158 @@ export default function DealsScreen() {
     }
   };
 
-  // Auto-Trigger states
+  // Auto-Trigger states (/solo/crm/deal-triggers)
   const [isAutoTriggerModalVisible, setIsAutoTriggerModalVisible] = useState(false);
   const [activeActionStageId, setActiveActionStageId] = useState<string | null>(null);
-  const [stageActions, setStageActions] = useState<Record<string, string>>({});
-  const [updatingStages, setUpdatingStages] = useState<Record<string, boolean>>({});
+  const [triggerOverrides, setTriggerOverrides] = useState<Record<string, { active?: boolean; type?: string }>>({});
 
-  // Fetch Automations from API
-  const { data: apiAutomations = [], isLoading: isLoadingAutomations } = useQuery({
-    queryKey: ['crmAutomations', accessToken],
-    queryFn: () => getCRMAutomations(accessToken!),
-    enabled: !!accessToken && isAutoTriggerModalVisible,
+  // Fetch Deal Triggers from API
+  const {
+    data: apiDealTriggers,
+    isLoading: isLoadingDealTriggers,
+    refetch: refetchDealTriggers,
+  } = useQuery({
+    queryKey: ['crmDealTriggers', accessToken],
+    queryFn: () => getCRMDealTriggers(accessToken!),
+    enabled: !!accessToken,
   });
 
-  const handleSaveAutomations = () => {
-    setIsAutoTriggerModalVisible(false);
+  const STAGE_ORDER: Record<string, number> = useMemo(() => ({
+    lead: 1,
+    contacted: 2,
+    showing: 3,
+    offer: 4,
+    'under contract': 5,
+    closed: 6,
+    lost: 7,
+  }), []);
+
+  // Compute server triggers in standard CRM pipeline order (Lead, Contacted, Showing, Offer, Closed)
+  const serverTriggers = useMemo(() => {
+    const defaultStages = ['Lead', 'Contacted', 'Showing', 'Offer', 'Closed'];
+    const triggerMap = new Map<string, CRMDealTrigger>();
+
+    if (apiDealTriggers && apiDealTriggers.length > 0) {
+      apiDealTriggers.forEach(t => {
+        if (t.stage_name) {
+          const cleanName = t.stage_name.trim();
+          triggerMap.set(cleanName.toLowerCase(), {
+            stage_name: cleanName,
+            type: t.type || 'Schedule Follow-up Call',
+            active: Boolean(t.active),
+          });
+        }
+      });
+    }
+
+    // Ensure all standard stages exist
+    defaultStages.forEach(name => {
+      const key = name.toLowerCase();
+      if (!triggerMap.has(key)) {
+        triggerMap.set(key, {
+          stage_name: name,
+          type: 'Schedule Follow-up Call',
+          active: false,
+        });
+      }
+    });
+
+    return Array.from(triggerMap.values()).sort((a, b) => {
+      const orderA = STAGE_ORDER[a.stage_name.toLowerCase()] ?? 99;
+      const orderB = STAGE_ORDER[b.stage_name.toLowerCase()] ?? 99;
+      return orderA - orderB;
+    });
+  }, [apiDealTriggers, STAGE_ORDER]);
+
+  // Merge server triggers with any pending user modifications in the modal
+  const displayedTriggers = useMemo(() => {
+    return serverTriggers.map(t => {
+      const override = triggerOverrides[t.stage_name.toLowerCase()];
+      return {
+        ...t,
+        active: override?.active !== undefined ? override.active : t.active,
+        type: override?.type !== undefined ? override.type : t.type,
+      };
+    });
+  }, [serverTriggers, triggerOverrides]);
+
+  const handleOpenAutoTriggers = () => {
+    setTriggerOverrides({});
+    refetchDealTriggers();
+    setIsAutoTriggerModalVisible(true);
+  };
+
+  const handleToggleTrigger = async (stageName: string, currentVal: boolean) => {
+    if (!accessToken) return;
+    const key = stageName.toLowerCase();
+    const newVal = !currentVal;
+
+    // Optimistically update local state immediately
+    setTriggerOverrides(prev => ({
+      ...prev,
+      [key]: {
+        ...prev[key],
+        active: newVal,
+      }
+    }));
+
+    const updatedTriggers = displayedTriggers.map(t =>
+      t.stage_name.toLowerCase() === key
+        ? { ...t, active: newVal }
+        : t
+    );
+
+    try {
+      await updateCRMDealTriggers(accessToken, updatedTriggers);
+      await queryClient.invalidateQueries({ queryKey: ['crmDealTriggers'] });
+    } catch (err: any) {
+      // Revert optimistic update on failure
+      setTriggerOverrides(prev => ({
+        ...prev,
+        [key]: {
+          ...prev[key],
+          active: currentVal,
+        }
+      }));
+      Alert.alert('Error', err?.message || 'Failed to update automation trigger');
+    }
+  };
+
+  const handleUpdateTriggerType = async (stageName: string, actionType: string) => {
+    if (!accessToken) return;
+    const key = stageName.toLowerCase();
+    setActiveActionStageId(null);
+
+    const prevType = displayedTriggers.find(t => t.stage_name.toLowerCase() === key)?.type || 'Schedule Follow-up Call';
+    if (prevType === actionType) return;
+
+    setTriggerOverrides(prev => ({
+      ...prev,
+      [key]: {
+        ...prev[key],
+        type: actionType,
+      }
+    }));
+
+    const updatedTriggers = displayedTriggers.map(t =>
+      t.stage_name.toLowerCase() === key
+        ? { ...t, type: actionType }
+        : t
+    );
+
+    try {
+      await updateCRMDealTriggers(accessToken, updatedTriggers);
+      await queryClient.invalidateQueries({ queryKey: ['crmDealTriggers'] });
+    } catch (err: any) {
+      setTriggerOverrides(prev => ({
+        ...prev,
+        [key]: {
+          ...prev[key],
+          type: prevType,
+        }
+      }));
+      Alert.alert('Error', err?.message || 'Failed to update automation action');
+    }
   };
 
 
@@ -337,51 +474,6 @@ export default function DealsScreen() {
       Alert.alert('Error', error.message || 'Failed to create deal');
     } finally {
       setIsCreatingDeal(false);
-    }
-  };
-
-  const toggleAutomation = async (stageName: string, matchedAutomation?: any, currentAction: string = 'Schedule Follow-up Call') => {
-    if (!accessToken) return;
-
-    setUpdatingStages(prev => ({ ...prev, [stageName]: true }));
-    try {
-      if (matchedAutomation) {
-        // Toggle OFF -> Delete
-        await deleteCRMAutomation(accessToken, matchedAutomation.id);
-      } else {
-        // Toggle ON -> Create
-        await addCRMAutomation(accessToken, {
-          name: `Pipeline Stage: ${stageName}`,
-          trigger: `Deal Stage: ${stageName}`,
-          action: currentAction,
-          category: "Pipeline Event",
-          execution: "Immediate",
-          status: 1
-        });
-      }
-      await queryClient.invalidateQueries({ queryKey: ['crmAutomations'] });
-    } catch (error: any) {
-      Alert.alert('Error', error.message || 'Failed to update automation');
-    } finally {
-      setUpdatingStages(prev => ({ ...prev, [stageName]: false }));
-    }
-  };
-
-  const updateAutomationAction = async (stageName: string, actionName: string, matchedAutomation?: any) => {
-    setStageActions(prev => ({ ...prev, [stageName]: actionName }));
-    setActiveActionStageId(null);
-
-    if (matchedAutomation) {
-      if (!accessToken) return;
-      setUpdatingStages(prev => ({ ...prev, [stageName]: true }));
-      try {
-        await updateCRMAutomation(accessToken, matchedAutomation.id, { action: actionName });
-        await queryClient.invalidateQueries({ queryKey: ['crmAutomations'] });
-      } catch (error: any) {
-        Alert.alert('Error', error.message || 'Failed to update action');
-      } finally {
-        setUpdatingStages(prev => ({ ...prev, [stageName]: false }));
-      }
     }
   };
 
@@ -582,7 +674,7 @@ export default function DealsScreen() {
                 <MaterialCommunityIcons name="tune-variant" size={18} color={colors.textPrimary} />
                 <Text style={styles.filterBtnText}>Stages</Text>
               </Pressable>
-              <Pressable style={styles.filterBtn} onPress={() => setIsAutoTriggerModalVisible(true)}>
+              <Pressable style={styles.filterBtn} onPress={handleOpenAutoTriggers}>
                 <MaterialCommunityIcons name="lightning-bolt-outline" size={18} color={colors.textPrimary} />
                 <Text style={styles.filterBtnText}>Auto-Triggers</Text>
               </Pressable>
@@ -1111,24 +1203,23 @@ export default function DealsScreen() {
 
             <ScrollView
               style={styles.modalScroll}
-              contentContainerStyle={styles.modalContent}
+              contentContainerStyle={[styles.modalContent, { paddingBottom: insets.bottom + 32 }]}
               showsVerticalScrollIndicator={false}
             >
-              {isLoadingAutomations ? (
+              {isLoadingDealTriggers && displayedTriggers.length === 0 ? (
                 <View style={{ paddingVertical: 100, alignItems: 'center', justifyContent: 'center' }}>
                   <ActivityIndicator size="large" color={colors.accentTeal} />
                   <Text style={{ color: colors.textSecondary, marginTop: 12, fontWeight: '600' }}>Loading Automations...</Text>
                 </View>
               ) : (
-                (activePipeline?.stages || []).map((stage) => {
-                  const matched = apiAutomations.find((a: any) => a.trigger === `Deal Stage: ${stage.name}`);
-                  const isEnabled = !!matched;
-                  const currentAction = stageActions[stage.name] || matched?.action || 'Schedule Follow-up Call';
-                  const isUpdating = !!updatingStages[stage.name];
-                  
+                displayedTriggers.map((trigger, idx) => {
+                  const isEnabled = Boolean(trigger.active);
+                  const currentAction = trigger.type || 'Schedule Follow-up Call';
+                  const stageKey = trigger.stage_name || `trigger-${idx}`;
+
                   return (
                     <View
-                      key={stage.id}
+                      key={stageKey}
                       style={[
                         styles.automationCard,
                         isEnabled && styles.automationCardActive
@@ -1138,20 +1229,19 @@ export default function DealsScreen() {
                         <View style={styles.automationInfo}>
                           <View style={styles.automationTitleRow}>
                             <View style={[styles.statusDot, { backgroundColor: isEnabled ? colors.accentTeal : colors.iconMuted }]} />
-                            <Text style={styles.automationStageName}>{stage.name}</Text>
+                            <Text style={styles.automationStageName}>{trigger.stage_name}</Text>
                           </View>
                           <View style={styles.automationActionRow}>
                             <Text style={styles.thenText}>Then </Text>
                             <Pressable
-                              style={[styles.actionSelector, isUpdating && { opacity: 0.5 }]}
-                              onPress={() => !isUpdating && setActiveActionStageId(activeActionStageId === stage.id ? null : stage.id)}
-                              disabled={isUpdating}
+                              style={styles.actionSelector}
+                              onPress={() => setActiveActionStageId(activeActionStageId === stageKey ? null : stageKey)}
                             >
                               <Text style={styles.actionText}>{currentAction}</Text>
                               <MaterialCommunityIcons name="chevron-down" size={16} color={colors.accentTeal} />
                             </Pressable>
 
-                            {activeActionStageId === stage.id && (
+                            {activeActionStageId === stageKey && (
                               <View style={styles.actionDropdownMenu}>
                                 {['Schedule Follow-up Call', 'Notify Team & Assign Task', 'Mark Contact as Hot Lead'].map((act) => (
                                   <Pressable
@@ -1160,7 +1250,7 @@ export default function DealsScreen() {
                                       styles.actionDropdownItem,
                                       currentAction === act && styles.actionDropdownItemActive
                                     ]}
-                                    onPress={() => updateAutomationAction(stage.name, act, matched)}
+                                    onPress={() => handleUpdateTriggerType(trigger.stage_name, act)}
                                   >
                                     <Text style={[
                                       styles.actionDropdownText,
@@ -1177,32 +1267,19 @@ export default function DealsScreen() {
                             )}
                           </View>
                         </View>
-                        {isUpdating ? (
-                          <ActivityIndicator size="small" color={colors.accentTeal} style={{ marginRight: 8 }} />
-                        ) : (
-                          <Switch
-                            value={isEnabled}
-                            onValueChange={() => toggleAutomation(stage.name, matched, currentAction)}
-                            trackColor={{ false: colors.borderLight, true: colors.accentTeal }}
-                            thumbColor={Platform.OS === 'ios' ? undefined : '#FFFFFF'}
-                            ios_backgroundColor={colors.borderLight}
-                          />
-                        )}
+                        <Switch
+                          value={isEnabled}
+                          onValueChange={() => handleToggleTrigger(trigger.stage_name, isEnabled)}
+                          trackColor={{ false: colors.borderLight, true: colors.accentTeal }}
+                          thumbColor={Platform.OS === 'ios' ? undefined : '#FFFFFF'}
+                          ios_backgroundColor={colors.borderLight}
+                        />
                       </View>
                     </View>
                   );
                 })
               )}
             </ScrollView>
-
-            <View style={[styles.modalFooter, { paddingBottom: insets.bottom + 16 }]}>
-              <Pressable
-                style={styles.saveSettingsBtn}
-                onPress={handleSaveAutomations}
-              >
-                <Text style={styles.saveSettingsBtnText}>Save Settings</Text>
-              </Pressable>
-            </View>
           </View>
         </Modal>
 

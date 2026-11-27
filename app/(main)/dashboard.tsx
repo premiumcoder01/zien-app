@@ -11,6 +11,7 @@ import { DashboardLayout } from '@/components/main';
 import { MaintenanceBanner } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
+import { isAgencyRole } from '@/services/authService';
 import { useDashboard } from '@/hooks/useDashboard';
 import { useProfile } from '@/hooks/useProfile';
 import { getSoloInvoices, getSoloSubscription, type SoloSubscriptionResponse } from '@/services/billingService';
@@ -324,7 +325,14 @@ export default function DashboardScreen() {
   const [velocityRange, setVelocityRange] = useState<'7d' | '30d'>('30d');
 
   const { data: profile } = useProfile();
-  const { accessToken } = useAuth();
+  const { accessToken, userRole, isAgency: authIsAgency } = useAuth();
+  const isAgency = authIsAgency || isAgencyRole(userRole, profile);
+
+  useEffect(() => {
+    if (isAgency) {
+      router.replace('/(main)/agency');
+    }
+  }, [isAgency, router]);
 
 
   const userInitials = useMemo(() => {

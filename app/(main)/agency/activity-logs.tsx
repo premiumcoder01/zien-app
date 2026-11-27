@@ -351,7 +351,7 @@ export default function ActivityLogs() {
             customLogo={<AgencyLogo />}
             customBackground={AGENCY_BG}
             customHeaderBackground={colors.cardBackground}
-            backToMainRoute="/(main)/dashboard"
+            backToMainRoute="/(main)/agency"
             isAgency={true}
         >
             <View style={styles.container}>

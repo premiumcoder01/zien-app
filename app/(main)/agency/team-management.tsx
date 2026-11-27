@@ -269,9 +269,6 @@ const AgentModal = ({ visible, onClose, agent, onSave, roles, isSaving }: any) =
                                     <Text style={{ fontSize: 18, fontWeight: '900', color: colors.textPrimary }}>
                                         {isEdit ? "Edit Team Member" : "Add New Team Member"}
                                     </Text>
-                                    <Text style={{ fontSize: 12.5, color: colors.textSecondary, marginTop: 2 }}>
-                                        {isEdit ? "Update professional details" : "Register a new agency agent"}
-                                    </Text>
                                 </View>
                             </View>
                         </View>
@@ -466,7 +463,7 @@ const AgentModal = ({ visible, onClose, agent, onSave, roles, isSaving }: any) =
                         <View style={{
                             flexDirection: 'row',
                             alignItems: 'center',
-                            justifyContent: 'center',
+                            gap: 12,
                             paddingHorizontal: 20,
                             paddingTop: 16,
                             borderTopWidth: 1,
@@ -475,16 +472,44 @@ const AgentModal = ({ visible, onClose, agent, onSave, roles, isSaving }: any) =
                             paddingBottom: Platform.OS === 'android' ? Math.max(insets.bottom, 24) + 20 : Math.max(insets.bottom, 16) + 12
                         }}>
                             <TouchableOpacity
-                                style={{ flex: 1, height: 50, borderRadius: 14, backgroundColor: '#0D1B2A', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', opacity: isSaving ? 0.7 : 1 }}
+                                style={{
+                                    flex: 1,
+                                    height: 48,
+                                    borderRadius: 14,
+                                    borderWidth: 1.5,
+                                    borderColor: colors.cardBorder,
+                                    backgroundColor: colors.cardBackground,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                                onPress={onClose}
+                                disabled={isSaving}
+                                activeOpacity={0.7}
+                            >
+                                <Text style={{ fontSize: 14, fontWeight: '800', color: colors.textSecondary }}>Cancel</Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={{
+                                    flex: 1,
+                                    height: 48,
+                                    borderRadius: 14,
+                                    backgroundColor: '#0D1B2A',
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    opacity: isSaving ? 0.7 : 1,
+                                }}
                                 onPress={handleSubmit}
                                 disabled={isSaving}
+                                activeOpacity={0.85}
                             >
                                 {isSaving ? (
                                     <ActivityIndicator size="small" color="#fff" style={{ marginRight: 8 }} />
-                                ) : (
-                                    <MaterialCommunityIcons name={isEdit ? "content-save-outline" : "account-plus-outline"} size={20} color="#fff" style={{ marginRight: 8 }} />
-                                )}
-                                <Text style={{ fontSize: 15, fontWeight: '800', color: '#fff' }}>{isSaving ? "Saving..." : (isEdit ? "Save Changes" : "Confirm Registration")}</Text>
+                                ) : null}
+                                <Text style={{ fontSize: 14, fontWeight: '800', color: '#fff' }}>
+                                    {isSaving ? "Saving..." : (isEdit ? "Save Changes" : "Add Member")}
+                                </Text>
                             </TouchableOpacity>
                         </View>
                     </View>
@@ -509,17 +534,20 @@ const CapacityModal = ({
     onSave: (units: number) => void;
     isSaving: boolean;
 }) => {
-    const { colors } = useAppTheme();
-    const [units, setUnits] = useState<number>(currentExpansionUnits);
+    const { colors, theme } = useAppTheme();
+    const isDark = theme === 'dark';
+    const safeBasePlanSeats = (!isNaN(Number(basePlanSeats)) && Number(basePlanSeats) > 0) ? Number(basePlanSeats) : 5;
+    const safeCurrentUnits = (!isNaN(Number(currentExpansionUnits)) && Number(currentExpansionUnits) >= 0) ? Number(currentExpansionUnits) : 0;
+    const [units, setUnits] = useState<number>(safeCurrentUnits);
 
     useEffect(() => {
         if (visible) {
-            setUnits(currentExpansionUnits);
+            setUnits(safeCurrentUnits);
         }
-    }, [visible, currentExpansionUnits]);
+    }, [visible, safeCurrentUnits]);
 
-    const hasChanges = units !== currentExpansionUnits;
-    const totalCapacity = basePlanSeats + units;
+    const hasChanges = units !== safeCurrentUnits;
+    const totalCapacity = safeBasePlanSeats + units;
 
     return (
         <Modal
@@ -534,11 +562,11 @@ const CapacityModal = ({
                     <View style={capacityModalStyles.header}>
                         <Text style={[capacityModalStyles.headerTitle, { color: colors.textPrimary }]}>Manage Team Capacity</Text>
                         <TouchableOpacity
-                            style={capacityModalStyles.closeBtn}
+                            style={[capacityModalStyles.closeBtn, { borderColor: colors.cardBorder }]}
                             onPress={onClose}
                             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                         >
-                            <MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} />
+                            <MaterialCommunityIcons name="close" size={18} color={colors.textSecondary} />
                         </TouchableOpacity>
                     </View>
 
@@ -546,16 +574,31 @@ const CapacityModal = ({
                         showsVerticalScrollIndicator={false}
                         contentContainerStyle={capacityModalStyles.body}
                     >
-                        {/* Orange Icon Circle */}
+                        {/* Orange Icon Container */}
                         <View style={capacityModalStyles.iconBox}>
-                            <MaterialCommunityIcons name="account-group" size={30} color="#F97316" />
+                            <MaterialCommunityIcons name="account-group" size={28} color="#EA580C" />
                         </View>
 
-                        {/* Title & Description */}
-                        <Text style={[capacityModalStyles.mainTitle, { color: colors.textPrimary }]}>Adjust Agent Slots</Text>
+                        {/* Title with Info Icon */}
+                        <View style={capacityModalStyles.titleRow}>
+                            <Text style={[capacityModalStyles.mainTitle, { color: colors.textPrimary }]}>
+                                Adjust Agent Slots
+                            </Text>
+                            <MaterialCommunityIcons name="information-outline" size={16} color="#94A3B8" />
+                        </View>
+
+                        {/* Subtitle */}
                         <Text style={[capacityModalStyles.subtitle, { color: colors.textSecondary }]}>
-                            Adjust your total number of expansion seats below.
+                            Included seats come from your plan. Extra seats renew automatically each monthly.
                         </Text>
+
+                        {/* Info Callout */}
+                        <View style={capacityModalStyles.calloutBox}>
+                            <MaterialCommunityIcons name="information-outline" size={14} color="#64748B" style={capacityModalStyles.calloutIcon} />
+                            <Text style={[capacityModalStyles.calloutText, { color: colors.textSecondary }]}>
+                                Extra seats are charged on your current subscription and renew automatically with each monthly payment.
+                            </Text>
+                        </View>
 
                         {/* Stepper Section */}
                         <View style={capacityModalStyles.stepperSection}>
@@ -564,7 +607,7 @@ const CapacityModal = ({
                                 <TouchableOpacity
                                     style={[
                                         capacityModalStyles.stepperBtn,
-                                        { borderColor: colors.cardBorder, backgroundColor: colors.inputBackground },
+                                        { borderColor: colors.cardBorder, backgroundColor: isDark ? colors.inputBackground : '#FFFFFF' },
                                         units <= 0 && { opacity: 0.4 }
                                     ]}
                                     onPress={() => setUnits(prev => Math.max(0, prev - 1))}
@@ -574,12 +617,15 @@ const CapacityModal = ({
                                     <MaterialCommunityIcons name="minus" size={18} color={colors.textPrimary} />
                                 </TouchableOpacity>
 
-                                <View style={[capacityModalStyles.stepperValueBox, { borderColor: colors.cardBorder, backgroundColor: colors.cardBackground }]}>
+                                <View style={[capacityModalStyles.stepperValueBox, { borderColor: colors.cardBorder, backgroundColor: isDark ? colors.cardBackground : '#FFFFFF' }]}>
                                     <Text style={[capacityModalStyles.stepperValue, { color: colors.textPrimary }]}>{units}</Text>
                                 </View>
 
                                 <TouchableOpacity
-                                    style={[capacityModalStyles.stepperBtn, { borderColor: colors.cardBorder, backgroundColor: colors.inputBackground }]}
+                                    style={[
+                                        capacityModalStyles.stepperBtn,
+                                        { borderColor: colors.cardBorder, backgroundColor: isDark ? colors.inputBackground : '#FFFFFF' }
+                                    ]}
                                     onPress={() => setUnits(prev => prev + 1)}
                                     disabled={isSaving}
                                     activeOpacity={0.7}
@@ -590,10 +636,10 @@ const CapacityModal = ({
                         </View>
 
                         {/* Breakdown Box */}
-                        <View style={[capacityModalStyles.breakdownCard, { backgroundColor: colors.inputBackground, borderColor: colors.cardBorder }]}>
+                        <View style={[capacityModalStyles.breakdownCard, { backgroundColor: isDark ? colors.inputBackground : '#F8FAFC', borderColor: colors.cardBorder }]}>
                             <View style={capacityModalStyles.breakdownRow}>
                                 <Text style={[capacityModalStyles.breakdownLabel, { color: colors.textSecondary }]}>Base Plan Seats</Text>
-                                <Text style={[capacityModalStyles.breakdownVal, { color: colors.textPrimary }]}>{basePlanSeats}</Text>
+                                <Text style={[capacityModalStyles.breakdownVal, { color: colors.textPrimary }]}>{safeBasePlanSeats}</Text>
                             </View>
                             <View style={capacityModalStyles.breakdownRow}>
                                 <Text style={[capacityModalStyles.breakdownLabel, { color: colors.textSecondary }]}>Expansion Seats ({units} units)</Text>
@@ -612,19 +658,23 @@ const CapacityModal = ({
                     {/* Footer Actions */}
                     <View style={[capacityModalStyles.footer, { borderTopColor: colors.cardBorder }]}>
                         <TouchableOpacity
-                            style={[capacityModalStyles.cancelBtn, { borderColor: colors.cardBorder }]}
+                            style={[
+                                capacityModalStyles.cancelBtn,
+                                { borderColor: colors.cardBorder, backgroundColor: isDark ? colors.cardBackground : '#FFFFFF' }
+                            ]}
                             onPress={onClose}
                             disabled={isSaving}
+                            activeOpacity={0.7}
                         >
-                            <Text style={[capacityModalStyles.cancelBtnText, { color: colors.textSecondary }]}>Cancel</Text>
+                            <Text style={[capacityModalStyles.cancelBtnText, { color: isDark ? colors.textPrimary : '#475569' }]}>Cancel</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity
                             style={[
                                 capacityModalStyles.submitBtn,
                                 hasChanges
-                                    ? { backgroundColor: '#4F6B58' }
-                                    : { backgroundColor: '#5B7062', opacity: 0.65 }
+                                    ? { backgroundColor: '#0D1B2A' }
+                                    : { backgroundColor: isDark ? '#334155' : '#475569' }
                             ]}
                             onPress={() => {
                                 if (hasChanges) {
@@ -640,7 +690,7 @@ const CapacityModal = ({
                                 <ActivityIndicator size="small" color="#fff" />
                             ) : (
                                 <Text style={capacityModalStyles.submitBtnText}>
-                                    {hasChanges ? 'Save Changes' : 'No Changes'}
+                                    {hasChanges ? 'Update Capacity' : 'No Changes'}
                                 </Text>
                             )}
                         </TouchableOpacity>
@@ -651,13 +701,37 @@ const CapacityModal = ({
     );
 };
 
+const isAgentActive = (status: any): boolean => {
+    if (status === 1 || status === '1' || status === true) return true;
+    if (typeof status === 'string' && (status.toLowerCase() === 'active' || status.toLowerCase() === 'enabled')) return true;
+    return false;
+};
+
+const isAgentPending = (status: any): boolean => {
+    if (status === 2 || status === '2') return true;
+    if (typeof status === 'string' && status.toLowerCase() === 'pending') return true;
+    return false;
+};
+
+const getAgentStatusKey = (status: any): 'active' | 'pending' | 'inactive' => {
+    if (isAgentActive(status)) return 'active';
+    if (isAgentPending(status)) return 'pending';
+    return 'inactive';
+};
+
+const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; accentBorder: string }> = {
+    active: { label: 'Active', color: '#10B981', bg: 'rgba(16,185,129,0.1)', accentBorder: '#10B981' },
+    pending: { label: 'Pending', color: '#F59E0B', bg: 'rgba(245,158,11,0.1)', accentBorder: '#F59E0B' },
+    inactive: { label: 'Inactive', color: '#EF4444', bg: 'rgba(239,68,68,0.1)', accentBorder: '#EF4444' },
+};
+
 const AgentDetailsModal = ({ visible, onClose, agent, onEdit, onChangePassword, onDelete, onToggleStatus, isUpdating }: { visible: boolean; onClose: () => void; agent: Employee | null; onEdit: (agent: Employee) => void; onChangePassword: (agent: Employee) => void; onDelete: (agent: Employee) => void; onToggleStatus: (agent: Employee) => void; isUpdating?: boolean }) => {
     const { colors } = useAppTheme();
     const styles = getStyles(colors);
     const router = useRouter();
     if (!agent) return null;
 
-    const statusKey = agent.status === 1 ? 'active' : agent.status === 2 ? 'pending' : 'inactive';
+    const statusKey = getAgentStatusKey(agent.status);
     const sc = STATUS_CONFIG[statusKey];
     const fullName = `${agent.user.first_name} ${agent.user.last_name}`.trim();
     const joinedDate = new Date(agent.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -744,7 +818,7 @@ const AgentDetailsModal = ({ visible, onClose, agent, onEdit, onChangePassword, 
                                     <ActivityIndicator size="small" color={colors.accentTeal} />
                                 ) : (
                                     <Switch
-                                        value={agent.status === 1}
+                                        value={isAgentActive(agent.status)}
                                         onValueChange={() => onToggleStatus(agent)}
                                         trackColor={{ false: '#E2E8F0', true: '#10B981' }}
                                         thumbColor="#FFFFFF"
@@ -857,17 +931,11 @@ const ChangePasswordModal = ({ visible, onClose, agent, onUpdate, isUpdating }: 
 
 const AVATAR_PALETTE = ['#6366F1', '#8B5CF6', '#EC4899', '#0a2341', '#10B981', '#F59E0B', '#3B82F6', '#EF4444'];
 
-const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; accentBorder: string }> = {
-    active: { label: 'Active', color: '#10B981', bg: 'rgba(16,185,129,0.1)', accentBorder: '#10B981' },
-    pending: { label: 'Pending', color: '#F59E0B', bg: 'rgba(245,158,11,0.1)', accentBorder: '#F59E0B' },
-    inactive: { label: 'Inactive', color: '#EF4444', bg: 'rgba(239,68,68,0.1)', accentBorder: '#EF4444' },
-};
-
 const AgentCard = ({ agent, onDelete, onEdit, onView, onChangePassword, onToggleStatus, isUpdating }: { agent: Employee; onDelete: (agent: Employee) => void; onEdit: (agent: Employee) => void; onView: () => void; onChangePassword: (agent: Employee) => void; onToggleStatus: (agent: Employee) => void; isUpdating?: boolean }) => {
     const { colors } = useAppTheme();
     const styles = getStyles(colors);
 
-    const statusKey = agent.status === 1 ? 'active' : agent.status === 2 ? 'pending' : 'inactive';
+    const statusKey = getAgentStatusKey(agent.status);
     const sc = STATUS_CONFIG[statusKey];
 
     const charCode = agent.user.first_name?.charCodeAt(0) || 65;
@@ -908,7 +976,7 @@ const AgentCard = ({ agent, onDelete, onEdit, onView, onChangePassword, onToggle
                             <ActivityIndicator size="small" color={colors.accentTeal} style={{ marginRight: 2 }} />
                         ) : (
                             <Switch
-                                value={agent.status === 1}
+                                value={isAgentActive(agent.status)}
                                 onValueChange={() => onToggleStatus(agent)}
                                 trackColor={{ false: '#E2E8F0', true: '#10B981' }}
                                 thumbColor="#FFFFFF"
@@ -1035,15 +1103,26 @@ export default function TeamManagement() {
         enabled: !!accessToken && !!companyId,
     });
 
+    const parsedSeats = parseInt(String(subscriptionData?.plan?.seats || '5').replace(/\D/g, ''), 10);
+    const basePlanSeats = (!isNaN(parsedSeats) && parsedSeats > 0) ? parsedSeats : 5;
+
+    const rawMaxMembers = Number(employeeData?.max_members);
+    const maxMembers = (!isNaN(rawMaxMembers) && rawMaxMembers > 0) ? rawMaxMembers : basePlanSeats;
+    const calculatedUnits = maxMembers - basePlanSeats;
+    const currentExpansionUnits = (!isNaN(calculatedUnits) && calculatedUnits > 0) ? calculatedUnits : 0;
+
     const employees = employeeData?.employees || [];
-    const maxMembers = employeeData?.max_members || 10;
-    const activeCount = employees.filter(e => e.status === 1).length;
+    const activeCount = employees.filter(e => isAgentActive(e.status)).length;
     const inactiveCount = employees.length - activeCount;
 
-    const basePlanSeats = subscriptionData?.plan?.seats
-        ? parseInt(subscriptionData.plan.seats, 10)
-        : 5;
-    const currentExpansionUnits = Math.max(0, maxMembers - basePlanSeats);
+    useEffect(() => {
+        if (viewingAgent && employeeData?.employees) {
+            const fresh = employeeData.employees.find(e => e.id === viewingAgent.id);
+            if (fresh) {
+                setViewingAgent(fresh);
+            }
+        }
+    }, [employeeData?.employees]);
 
     const stats = [
         {
@@ -1078,12 +1157,39 @@ export default function TeamManagement() {
         onMutate: (variables) => {
             setUpdatingAgentId(variables.employeeId);
         },
-        onSuccess: () => {
+        onSuccess: (_data, variables) => {
             queryClient.invalidateQueries({ queryKey: ['teamEmployees', companyId] });
             queryClient.invalidateQueries({ queryKey: ['agencyDashboardStats'] });
+            setViewingAgent((prev) => {
+                if (prev && prev.id === variables.employeeId) {
+                    return {
+                        ...prev,
+                        status: variables.status,
+                        user: {
+                            ...prev.user,
+                            status: variables.status,
+                        }
+                    };
+                }
+                return prev;
+            });
         },
-        onError: (err) => {
-            Alert.alert("Error", err.message || "Failed to update status");
+        onError: (err: any, variables) => {
+            setViewingAgent((prev) => {
+                if (prev && prev.id === variables.employeeId) {
+                    const reverted = isAgentActive(variables.status) ? 0 : 1;
+                    return {
+                        ...prev,
+                        status: reverted,
+                        user: {
+                            ...prev.user,
+                            status: reverted,
+                        }
+                    };
+                }
+                return prev;
+            });
+            Alert.alert("Error", err?.message || "Failed to update status");
         },
         onSettled: () => {
             setUpdatingAgentId(null);
@@ -1161,11 +1267,29 @@ export default function TeamManagement() {
     };
 
     const handleToggleStatus = (agent: Employee) => {
-        if (!companyId) return;
-        const newStatus = agent.status === 1 ? 0 : 1;
+        const effectiveCompanyId = companyId || agent.company_id;
+        if (!effectiveCompanyId) {
+            Alert.alert("Error", "Company ID not found");
+            return;
+        }
+        const active = isAgentActive(agent.status);
+        const newStatus = active ? 0 : 1;
+
+        // Optimistically update viewingAgent so the Switch instantly flips
+        if (viewingAgent && viewingAgent.id === agent.id) {
+            setViewingAgent({
+                ...viewingAgent,
+                status: newStatus,
+                user: {
+                    ...viewingAgent.user,
+                    status: newStatus,
+                }
+            });
+        }
+
         updateStatusMutation.mutate({
             employeeId: agent.id,
-            companyId: companyId,
+            companyId: effectiveCompanyId,
             status: newStatus
         });
     };
@@ -1195,7 +1319,7 @@ export default function TeamManagement() {
             customLogo={<AgencyLogo />}
             customBackground={AGENCY_BG}
             customHeaderBackground={colors.cardBackground}
-            backToMainRoute="/(main)/dashboard"
+            backToMainRoute="/(main)/agency"
             isAgency={true}
         >
             <ScrollView
@@ -1292,9 +1416,9 @@ export default function TeamManagement() {
                         const matchesSearch = q === '' || fullName.includes(q) || email.includes(q);
                         const matchesTab =
                             selectedTab === 'All Agents' ? true :
-                                selectedTab === 'Active' ? a.status === 1 :
-                                    selectedTab === 'Pending' ? a.status === 2 :
-                                        selectedTab === 'Inactive' ? a.status === 0 :
+                                selectedTab === 'Active' ? isAgentActive(a.status) :
+                                    selectedTab === 'Pending' ? isAgentPending(a.status) :
+                                        selectedTab === 'Inactive' ? (!isAgentActive(a.status) && !isAgentPending(a.status)) :
                                             true;
                         return matchesSearch && matchesTab;
                     });
@@ -1943,13 +2067,13 @@ const capacityModalStyles = StyleSheet.create({
     container: {
         width: '100%',
         maxWidth: 440,
-        borderRadius: 24,
+        borderRadius: 20,
         borderWidth: 1,
         overflow: 'hidden',
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 10 },
-        shadowOpacity: 0.2,
-        shadowRadius: 24,
+        shadowOpacity: 0.15,
+        shadowRadius: 20,
         elevation: 10,
     },
     header: {
@@ -1966,7 +2090,12 @@ const capacityModalStyles = StyleSheet.create({
         letterSpacing: -0.2,
     },
     closeBtn: {
-        padding: 4,
+        width: 28,
+        height: 28,
+        borderRadius: 6,
+        borderWidth: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     body: {
         alignItems: 'center',
@@ -1974,31 +2103,55 @@ const capacityModalStyles = StyleSheet.create({
         paddingBottom: 16,
     },
     iconBox: {
-        width: 64,
-        height: 64,
-        borderRadius: 20,
+        width: 58,
+        height: 58,
+        borderRadius: 16,
         backgroundColor: '#FFF7ED',
+        borderWidth: 1,
+        borderColor: '#FED7AA',
         alignItems: 'center',
         justifyContent: 'center',
-        marginTop: 6,
+        marginTop: 4,
         marginBottom: 12,
     },
-    mainTitle: {
-        fontSize: 18,
-        fontWeight: '800',
+    titleRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
         marginBottom: 6,
+    },
+    mainTitle: {
+        fontSize: 17,
+        fontWeight: '800',
         textAlign: 'center',
     },
     subtitle: {
         fontSize: 13,
         textAlign: 'center',
-        marginBottom: 20,
+        marginBottom: 8,
         lineHeight: 18,
+    },
+    calloutBox: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 6,
+        marginBottom: 18,
+        paddingHorizontal: 6,
+    },
+    calloutIcon: {
+        marginTop: 2,
+    },
+    calloutText: {
+        fontSize: 12,
+        lineHeight: 17,
+        textAlign: 'center',
+        flex: 1,
     },
     stepperSection: {
         width: '100%',
         alignItems: 'center',
-        marginBottom: 20,
+        marginBottom: 18,
     },
     stepperLabel: {
         fontSize: 13,
@@ -2009,35 +2162,35 @@ const capacityModalStyles = StyleSheet.create({
     stepperRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
+        gap: 10,
     },
     stepperBtn: {
         width: 42,
         height: 42,
-        borderRadius: 10,
+        borderRadius: 8,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
     },
     stepperValueBox: {
-        minWidth: 80,
+        minWidth: 72,
         height: 42,
-        borderRadius: 10,
+        borderRadius: 8,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: 16,
     },
     stepperValue: {
-        fontSize: 18,
-        fontWeight: '800',
+        fontSize: 16,
+        fontWeight: '700',
     },
     breakdownCard: {
         width: '100%',
-        borderRadius: 14,
+        borderRadius: 12,
         borderWidth: 1,
-        padding: 16,
-        gap: 10,
+        padding: 14,
+        gap: 8,
     },
     breakdownRow: {
         flexDirection: 'row',
@@ -2054,7 +2207,7 @@ const capacityModalStyles = StyleSheet.create({
     },
     divider: {
         height: 1,
-        marginVertical: 4,
+        marginVertical: 2,
     },
     totalLabel: {
         fontSize: 14,
@@ -2074,8 +2227,8 @@ const capacityModalStyles = StyleSheet.create({
     },
     cancelBtn: {
         flex: 1,
-        height: 46,
-        borderRadius: 12,
+        height: 42,
+        borderRadius: 8,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
@@ -2085,9 +2238,9 @@ const capacityModalStyles = StyleSheet.create({
         fontWeight: '700',
     },
     submitBtn: {
-        flex: 1.4,
-        height: 46,
-        borderRadius: 12,
+        flex: 1.3,
+        height: 42,
+        borderRadius: 8,
         alignItems: 'center',
         justifyContent: 'center',
     },

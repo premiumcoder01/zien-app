@@ -35,6 +35,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GuardianScreenShell } from './_components/GuardianScreenShell';
+import { PremiumFeatureGate } from '@/components/ui/PremiumFeatureGate';
+import { useAddons } from '@/hooks/useAddons';
 
 const DURATION_OPTIONS = [
   { label: '15m', minutes: 15 },
@@ -50,10 +52,10 @@ const GUARDIAN_POLICIES = [
 ];
 
 const TOP_TABS = [
-  { id: 'switch', label: 'Guardian Switch', icon: 'power' as const },
-  { id: 'leads', label: 'Lead Verification Hub', icon: 'target' as const },
-  { id: 'emergency', label: 'Emergency Settings', icon: 'cog-outline' as const },
+  { id: 'switch', label: 'Guardian Switch', icon: 'shield-check-outline' as const },
   { id: 'logs', label: 'Safety Logs', icon: 'file-document-outline' as const },
+  { id: 'leads', label: 'Lead Verification Hub', icon: 'account-check-outline' as const },
+  { id: 'emergency', label: 'Emergency Settings', icon: 'cog-outline' as const },
 ] as const;
 
 type LeadFilterKey = 'all' | 'cleared' | 'failed' | 'pending' | 'verifying';
@@ -772,52 +774,22 @@ const DEFAULT_EMERGENCY_CONTACTS: EmergencyContact[] = [];
 const RAW_SAFETY_LOGS_FALLBACK: SafetyLogItem[] = [
   {
     id: "473",
-    clientName: "zoho crm",
+    clientName: "sweta singh",
     duration: "Verification Check",
-    date: "2026-08-20T07:04:00.407Z",
+    date: "2026-09-05T11:25:00.000Z",
     status: "Safe",
     action: "identity_verified",
-    agentName: "sweta singh",
+    agentName: "Puneet Kumar",
     severity: "low"
   },
   {
     id: "472",
-    clientName: "sweta Contact",
+    clientName: "Rajan Thakur",
     duration: "Verification Check",
-    date: "2026-08-20T06:55:06.457Z",
+    date: "2026-09-01T16:07:00.000Z",
     status: "Safe",
     action: "identity_verified",
-    agentName: "sweta singh",
-    severity: "low"
-  },
-  {
-    id: "471",
-    clientName: "sweta Contact",
-    duration: "Verification Check",
-    date: "2026-08-20T06:54:00.769Z",
-    status: "Safe",
-    action: "identity_verified",
-    agentName: "sweta singh",
-    severity: "low"
-  },
-  {
-    id: "470",
-    clientName: "rajan Contact",
-    duration: "Verification Check",
-    date: "2026-08-20T06:43:24.164Z",
-    status: "Safe",
-    action: "identity_verified",
-    agentName: "sweta singh",
-    severity: "low"
-  },
-  {
-    id: "469",
-    clientName: "rajan Contact",
-    duration: "Verification Check",
-    date: "2026-08-20T05:58:28.188Z",
-    status: "Safe",
-    action: "identity_verified",
-    agentName: "sweta singh",
+    agentName: "Puneet Kumar",
     severity: "low"
   }
 ];
@@ -839,9 +811,9 @@ function parseSafetyLog(item: SafetyLogItem) {
   return {
     id: String(item.id),
     time: formatLogTime(item.date),
-    event: `ID Verification check: ${item.clientName}`,
+    event: item.clientName ? `ID Verification check: ${item.clientName}` : 'Operational telemetry record',
     category: 'Compliance',
-    agent: item.agentName || 'sweta singh',
+    agent: item.agentName || 'Puneet Kumar',
     severity: (item.severity ? item.severity.toUpperCase() : 'LOW') as 'LOW' | 'WARNING' | 'CRITICAL',
   };
 }
@@ -862,11 +834,13 @@ export default function GuardianAiOverviewScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: string }>();
   const insets = useSafeAreaInsets();
+  const { hasLeadVerification, isLoading: isAddonLoading } = useAddons();
 
-  // Top Sub-Tabs within Overview (Guardian Switch, Lead Verification Hub, Emergency Settings, Safety Logs)
+  // Top Sub-Tabs within Overview (Guardian Switch, Safety Logs, Lead Verification Hub, Emergency Settings)
   const [activeTopTab, setActiveTopTab] = useState<(typeof TOP_TABS)[number]['id']>(
     params.tab === 'logs-reports' || params.tab === 'logs' ? 'logs' : 'switch'
   );
+  const topTabsScrollRef = useRef<ScrollView | null>(null);
 
   useEffect(() => {
     if (params.tab === 'logs-reports' || params.tab === 'logs') {
@@ -877,6 +851,43 @@ export default function GuardianAiOverviewScreen() {
       setActiveTopTab('leads');
     }
   }, [params.tab]);
+
+  useEffect(() => {
+    const tabIndex = TOP_TABS.findIndex((t) => t.id === activeTopTab);
+    if (tabIndex >= 0 && topTabsScrollRef.current) {
+      topTabsScrollRef.current.scrollTo({
+        x: Math.max(0, tabIndex * 130 - 30),
+        animated: true,
+      });
+    }
+  }, [activeTopTab]);
+
+  const getHeaderInfo = () => {
+    switch (activeTopTab) {
+      case 'logs':
+        return {
+          title: 'Logs & Reports',
+          subtitle: 'Centralized repository for operational telemetry and safety compliance records.',
+        };
+      case 'leads':
+        return {
+          title: 'Lead Verification Hub',
+          subtitle: 'Perform US Census & Whitepages background validation checks on prospective clients.',
+        };
+      case 'emergency':
+        return {
+          title: 'Emergency Settings',
+          subtitle: 'Configure emergency contacts and SOS alert escalation protocols.',
+        };
+      case 'switch':
+      default:
+        return {
+          title: 'Guardian Safety',
+          subtitle: 'Central safety hub for managing active showings, emergency notifications, and verification history.',
+        };
+    }
+  };
+  const headerInfo = getHeaderInfo();
 
   // Directory Leads API Data State
   const [directoryLeads, setDirectoryLeads] = useState<DirectoryLead[]>(() =>
@@ -918,10 +929,10 @@ export default function GuardianAiOverviewScreen() {
 
   // Refetch when switching to Lead Verification Hub tab
   useEffect(() => {
-    if (activeTopTab === 'leads') {
+    if (activeTopTab === 'leads' && hasLeadVerification) {
       fetchLeadsFromApi();
     }
-  }, [activeTopTab, fetchLeadsFromApi]);
+  }, [activeTopTab, fetchLeadsFromApi, hasLeadVerification]);
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -1525,8 +1536,8 @@ export default function GuardianAiOverviewScreen() {
 
   return (
     <GuardianScreenShell
-      title="Zien Guardian Safety Switch"
-      subtitle="Central safety hub for managing active showings, emergency notifications, and verification history."
+      title={headerInfo.title}
+      subtitle={headerInfo.subtitle}
       showBack={true}
       showVerifiedBadge={true}
       showNav={false}>
@@ -1545,6 +1556,7 @@ export default function GuardianAiOverviewScreen() {
         {/* Top Sub-Navigation (Web Segmented Switcher) */}
         <View style={styles.topTabsContainer}>
           <ScrollView
+            ref={topTabsScrollRef}
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.topTabsScroll}>
@@ -1908,6 +1920,17 @@ export default function GuardianAiOverviewScreen() {
 
         {/* TAB 2: LEAD VERIFICATION HUB (Connected with GET https://api.zien.ai/api/solo/crm/leads) */}
         {activeTopTab === 'leads' && (
+          isAddonLoading ? (
+            <View style={{ paddingVertical: 60, alignItems: 'center', justifyContent: 'center' }}>
+              <ActivityIndicator size="large" color="#00A896" />
+            </View>
+          ) : !hasLeadVerification ? (
+            <PremiumFeatureGate
+              featureName="Lead Verification"
+              addonSlug="lead-verification"
+              style={{ paddingVertical: 40 }}
+            />
+          ) : (
           <View style={styles.directoryContainer}>
             {/* Header */}
             <View style={styles.directoryHeader}>
@@ -2144,6 +2167,7 @@ export default function GuardianAiOverviewScreen() {
               )}
             </View>
           </View>
+          )
         )}
 
         {/* TAB 3: EMERGENCY SETTINGS (Web Matching Design) */}
@@ -2586,7 +2610,10 @@ export default function GuardianAiOverviewScreen() {
           <View style={styles.logsReportsContainer}>
             {/* Header */}
             <View style={styles.logsReportsHeader}>
-              <Text style={styles.logsReportsTitle}>Logs & Reports</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={styles.logsReportsTitle}>Logs & Reports</Text>
+                {loadingSafetyLogs && <ActivityIndicator size="small" color="#00A896" />}
+              </View>
               <Text style={styles.logsReportsSubtitle}>
                 Centralized repository for operational telemetry and safety compliance records.
               </Text>
@@ -2595,10 +2622,10 @@ export default function GuardianAiOverviewScreen() {
             {/* Metric Grid (4 Web Metric Cards) */}
             <View style={styles.logsMetricGrid}>
               {[
-                { id: 'telemetry', icon: 'console' as const, label: 'Total telemetry', value: String(safetyLogs.length || 5) },
-                { id: 'compliance', icon: 'shield-outline' as const, label: 'Compliance rate', value: '0%' },
-                { id: 'sessions', icon: 'pulse' as const, label: 'Active sessions', value: '00' },
-                { id: 'integrity', icon: 'shield-lock-outline' as const, label: 'Audit integrity', value: 'Vaulted' },
+                { id: 'telemetry', icon: 'console' as const, label: 'Total Telemetry', value: String(safetyLogs.length) },
+                { id: 'compliance', icon: 'shield-outline' as const, label: 'Compliance Rate', value: '0%' },
+                { id: 'sessions', icon: 'pulse' as const, label: 'Active Sessions', value: guardianTimerActive ? '01' : '00' },
+                { id: 'integrity', icon: 'shield-lock-outline' as const, label: 'Audit Integrity', value: 'Vaulted' },
               ].map((m) => (
                 <View key={m.id} style={styles.logsMetricCard}>
                   <View style={styles.logsMetricIconWrap}>
@@ -2630,7 +2657,7 @@ export default function GuardianAiOverviewScreen() {
 
                 {/* Audit Items List */}
                 <View style={styles.auditListContainer}>
-                  {(showAllArchivedLogs ? safetyLogs : safetyLogs.slice(0, 1)).map((rawLog, idx) => {
+                  {(showAllArchivedLogs ? safetyLogs : safetyLogs.slice(0, 5)).map((rawLog, idx) => {
                     const row = parseSafetyLog(rawLog);
                     return (
                       <View
@@ -3150,7 +3177,9 @@ const getStyles = (colors: any, isDark: boolean) =>
     },
     topTabsScroll: {
       flexDirection: 'row',
-      gap: 4,
+      alignItems: 'center',
+      gap: 6,
+      paddingRight: 12,
     },
     topTabPill: {
       flexDirection: 'row',

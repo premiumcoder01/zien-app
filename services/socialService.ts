@@ -438,3 +438,112 @@ export const deleteAutomationRule = async (token: string, id: number): Promise<a
 
   return json;
 };
+
+/**
+ * Fetch metrics for a specific social post (likes, comments, reach/views, shares).
+ * Request URL: /solo/social/posts/{id}/metrics
+ */
+export const getSocialPostMetrics = async (token: string, postId: number | string): Promise<any> => {
+  const response = await fetch(`${API_BASE_URL}/solo/social/posts/${postId}/metrics`, {
+    method: 'GET',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+    },
+  });
+
+  const json = await response.json();
+  if (!response.ok) {
+    throw new Error(json.message || 'Failed to fetch post metrics');
+  }
+
+  return json.data;
+};
+
+/**
+ * Fetch metrics for multiple social posts in parallel.
+ */
+export const getBatchSocialPostMetrics = async (
+  token: string,
+  postIds: (number | string)[]
+): Promise<Record<number, any>> => {
+  const results: Record<number, any> = {};
+  if (!token || !postIds || postIds.length === 0) return results;
+
+  await Promise.allSettled(
+    postIds.map(async (id) => {
+      try {
+        const data = await getSocialPostMetrics(token, id);
+        if (data) {
+          results[Number(id)] = data;
+        }
+      } catch (_) {}
+    })
+  );
+
+  return results;
+};
+
+/**
+ * Upload a media file (image or video) for social posts.
+ * Endpoint: POST https://zien.ai/api/shared/upload/social
+ * Payload: FormData with 'file'
+ * Returns: { url: string, key: string }
+ */
+export const uploadSocialMediaAsset = async (
+  fileUri: string,
+  token: string
+): Promise<{ url: string; key?: string }> => {
+  const formData = new FormData();
+  const filename = fileUri.split('/').pop() || 'upload.mp4';
+  const match = /\.(\w+)$/.exec(filename);
+  const ext = match ? match[1].toLowerCase() : '';
+
+  let mimeType = 'image/jpeg';
+  if (ext === 'mp4') mimeType = 'video/mp4';
+  else if (ext === 'mov') mimeType = 'video/quicktime';
+  else if (ext === 'webm') mimeType = 'video/webm';
+  else if (ext === 'png') mimeType = 'image/png';
+  else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
+  else if (ext === 'gif') mimeType = 'image/gif';
+  else if (fileUri.includes('video') || fileUri.endsWith('.mp4') || fileUri.endsWith('.mov')) mimeType = 'video/mp4';
+
+  // @ts-ignore
+  formData.append('file', {
+    uri: fileUri,
+    name: filename,
+    type: mimeType,
+  });
+
+  const urls = [
+    'https://zien.ai/api/shared/upload/social',
+    `${API_BASE_URL}/shared/upload/social`,
+  ];
+
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data?.url) {
+        return data;
+      }
+      if (!response.ok) {
+        lastErr = new Error(data?.message || `Social media upload failed (${response.status})`);
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  throw lastErr || new Error('Social media upload failed');
+};

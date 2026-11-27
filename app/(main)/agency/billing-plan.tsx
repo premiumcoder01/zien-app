@@ -3,6 +3,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import {
     getTeamInvoices,
+    getTeamProfile,
     getTeamSubscription,
     getWebsitePlans,
     SubscriptionDetail,
@@ -11,6 +12,8 @@ import {
 } from '@/services/dashboardService';
 import { toggleSoloAddon, cancelSoloSubscription } from '@/services/billingService';
 import * as WebBrowser from 'expo-web-browser';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
@@ -19,7 +22,9 @@ import {
     ActivityIndicator,
     Alert,
     Linking,
+    Modal,
     Platform,
+    Pressable,
     RefreshControl,
     ScrollView,
     StyleSheet,
@@ -54,6 +59,96 @@ const formatBillingDateLong = (isoString: string | null | undefined) => {
     } catch {
         return 'July 18, 2026';
     }
+};
+
+// Robust formatter for invoice dates supporting ISO, timestamps, MM/DD/YYYY, and time
+const formatInvoiceDate = (inv: TeamInvoice | null | undefined) => {
+    if (!inv) return 'Recent';
+    if (inv.timestamp) {
+        const d = new Date(Number(inv.timestamp));
+        if (!isNaN(d.getTime())) {
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const formatted = `${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+            return inv.time ? `${formatted} • ${inv.time}` : formatted;
+        }
+    }
+    if (inv.date) {
+        const parts = inv.date.split('/');
+        if (parts.length === 3) {
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const m = parseInt(parts[0], 10) - 1;
+            const day = parseInt(parts[1], 10);
+            const year = parts[2];
+            const formatted = `${months[m] || parts[0]} ${day}, ${year}`;
+            return inv.time ? `${formatted} • ${inv.time}` : formatted;
+        }
+        return inv.time ? `${inv.date} • ${inv.time}` : inv.date;
+    }
+    if (inv.created_at) {
+        const d = new Date(inv.created_at);
+        if (!isNaN(d.getTime())) {
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            return `${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+        }
+    }
+    return 'Recent';
+};
+
+// Formatter matching Web Payment Ledger (Date DD/MM/YYYY and 24-hr Time HH:mm)
+const formatLedgerDateTime = (inv: TeamInvoice | null | undefined) => {
+    let dateStr = '13/11/2026';
+    let timeStr = '13:09';
+    if (!inv) return { date: dateStr, time: timeStr };
+
+    if (inv.date && inv.date.includes('/')) {
+        const [m, day, y] = inv.date.split('/');
+        dateStr = `${day.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`;
+    } else if (inv.timestamp) {
+        const d = new Date(Number(inv.timestamp));
+        if (!isNaN(d.getTime())) {
+            const day = String(d.getDate()).padStart(2, '0');
+            const month = String(d.getMonth() + 1).padStart(2, '0');
+            const year = d.getFullYear();
+            dateStr = `${day}/${month}/${year}`;
+        }
+    }
+
+    if (inv.time) {
+        const match = inv.time.match(/(\d+):(\d+)\s*(AM|PM)?/i);
+        if (match) {
+            let h = parseInt(match[1], 10);
+            const min = match[2];
+            const mod = (match[3] || '').toUpperCase();
+            if (mod === 'PM' && h < 12) h += 12;
+            if (mod === 'AM' && h === 12) h = 0;
+            timeStr = `${String(h).padStart(2, '0')}:${min}`;
+        } else {
+            timeStr = inv.time;
+        }
+    } else if (inv.timestamp) {
+        const d = new Date(Number(inv.timestamp));
+        if (!isNaN(d.getTime())) {
+            const h = String(d.getHours()).padStart(2, '0');
+            const min = String(d.getMinutes()).padStart(2, '0');
+            timeStr = `${h}:${min}`;
+        }
+    }
+
+    return { date: dateStr, time: timeStr };
+};
+
+// Robust formatter for invoice amounts supporting string 'amt' ($309.95) and numeric 'amount'
+const formatInvoiceAmount = (inv: TeamInvoice | null | undefined) => {
+    if (!inv) return '$0.00';
+    if (inv.amt) {
+        const clean = String(inv.amt).trim();
+        return clean.startsWith('$') ? clean : `$${clean}`;
+    }
+    if (inv.amount !== undefined && inv.amount !== null) {
+        const sym = getCurrencySymbol(inv.currency);
+        return `${sym}${inv.amount}`;
+    }
+    return '$0.00';
 };
 
 // Default fallback comprehensive features list for TEAM plan
@@ -144,6 +239,188 @@ export default function BillingPlan() {
     const [activeTab, setActiveTab] = useState<'overview' | 'history'>('overview');
     const [showAllFeatures, setShowAllFeatures] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
+    const [selectedReceipt, setSelectedReceipt] = useState<TeamInvoice | null>(null);
+    const [isDownloadingReceipt, setIsDownloadingReceipt] = useState(false);
+    const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+
+    // Fetch team profile for customer name & email on receipts
+    const { data: profile } = useQuery({
+        queryKey: ['teamProfile'],
+        queryFn: () => getTeamProfile(accessToken!),
+        enabled: !!accessToken,
+    });
+
+    const handleDownloadReceipt = async (inv: TeamInvoice | null) => {
+        if (!inv) return;
+        const invIdStr = String(inv.id || '');
+        setIsDownloadingReceipt(true);
+        setDownloadingInvoiceId(invIdStr);
+        try {
+            const rawUrl = inv.pdf || inv.pdf_url || inv.invoice_url || (inv as any).invoice_pdf || (inv as any).hosted_invoice_url;
+            const invoiceRef = `INV-${inv.id}`;
+            const amountFormatted = formatInvoiceAmount(inv);
+            const dateFormatted = formatInvoiceDate(inv);
+            const clientName = (profile as any)?.first_name 
+                ? `${(profile as any).first_name} ${(profile as any).last_name || ''}`.trim()
+                : (profile as any)?.company?.name || 'Zien Agency Owner';
+            const clientEmail = (profile as any)?.email || 'billing@zien.ai';
+            const planTitle = inv.desc || billingData?.plan?.name || 'Agency Team Plan';
+
+            // If there is an existing direct PDF url (such as from Stripe or Zien backend), download it directly
+            if (rawUrl && typeof rawUrl === 'string' && rawUrl.startsWith('http')) {
+                let downloadUrl = rawUrl;
+                if (downloadUrl.startsWith('http://')) {
+                    downloadUrl = downloadUrl.replace(/^http:\/\//i, 'https://');
+                }
+
+                const targetPath = `${FileSystem.cacheDirectory || FileSystem.documentDirectory}${invoiceRef}.pdf`;
+                const downloadHeaders: Record<string, string> = {
+                    Accept: 'application/pdf, application/json, */*',
+                };
+                if (accessToken) {
+                    let cleanToken = accessToken.startsWith('Bearer ') ? accessToken.slice(7).trim() : accessToken;
+                    downloadHeaders['Authorization'] = `Bearer ${cleanToken}`;
+                    downloadHeaders['Cookie'] = `website_access_token=${cleanToken}; access_token=${cleanToken}; token=${cleanToken}; auth_token=${cleanToken}`;
+                }
+
+                try {
+                    const dl = await FileSystem.downloadAsync(downloadUrl, targetPath, {
+                        headers: downloadHeaders,
+                    });
+
+                    if (dl.status >= 200 && dl.status < 300) {
+                        if (await Sharing.isAvailableAsync()) {
+                            await Sharing.shareAsync(dl.uri, {
+                                mimeType: 'application/pdf',
+                                dialogTitle: `Download ${invoiceRef}`,
+                                UTI: 'com.adobe.pdf',
+                            });
+                            return;
+                        } else {
+                            Alert.alert('Downloaded', `Receipt saved to: ${dl.uri}`);
+                            return;
+                        }
+                    } else {
+                        console.warn(`Direct PDF download returned HTTP ${dl.status}, opening browser:`, downloadUrl);
+                        await WebBrowser.openBrowserAsync(downloadUrl);
+                        return;
+                    }
+                } catch (dlErr) {
+                    console.warn('Direct PDF download failed, opening browser:', dlErr);
+                    await WebBrowser.openBrowserAsync(downloadUrl);
+                    return;
+                }
+            }
+
+            // Generate an official standalone HTML receipt document with professional invoice styling
+            const receiptHtml = `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Receipt - ${invoiceRef}</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #0f172a; }
+        .receipt-card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; padding: 32px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #f1f5f9; padding-bottom: 20px; }
+        .logo { font-size: 24px; font-weight: 900; color: #00a7b5; letter-spacing: -0.5px; }
+        .status-badge { display: inline-block; background: #dcfce7; color: #15803d; font-weight: 800; font-size: 12px; padding: 4px 10px; border-radius: 9999px; text-transform: uppercase; }
+        .details-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 24px 0; }
+        .detail-item h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700; letter-spacing: 0.5px; }
+        .detail-item p { margin: 0; font-size: 14px; font-weight: 700; color: #0f172a; }
+        .table { width: 100%; border-collapse: collapse; margin: 24px 0; }
+        .table th { text-align: left; font-size: 11px; text-transform: uppercase; color: #64748b; padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+        .table td { padding: 14px 0; font-size: 14px; border-bottom: 1px solid #f1f5f9; }
+        .total-box { margin-top: 16px; border-top: 2px solid #0f172a; padding-top: 16px; display: flex; justify-content: space-between; align-items: center; }
+        .total-label { font-size: 16px; font-weight: 800; color: #0f172a; }
+        .total-val { font-size: 26px; font-weight: 900; color: #00a7b5; }
+        .footer { text-align: center; margin-top: 32px; font-size: 12px; color: #94a3b8; line-height: 1.5; border-top: 1px solid #f1f5f9; padding-top: 16px; }
+    </style>
+</head>
+<body>
+    <div class="receipt-card">
+        <div class="header">
+            <div>
+                <div class="logo">ZIEN</div>
+                <div style="font-size: 12px; color: #64748b; margin-top: 4px;">Zien AI Enterprise Workspace</div>
+            </div>
+            <div style="text-align: right;">
+                <div class="status-badge">${inv.status || 'Paid'}</div>
+                <div style="font-size: 12px; color: #64748b; margin-top: 6px; font-weight: 600;">Ref: ${invoiceRef}</div>
+            </div>
+        </div>
+
+        <div class="details-grid">
+            <div class="detail-item">
+                <h4>Billed To</h4>
+                <p>${clientName}</p>
+                <div style="font-size: 12px; color: #64748b; margin-top: 2px;">${clientEmail}</div>
+            </div>
+            <div class="detail-item" style="text-align: right;">
+                <h4>Payment Date</h4>
+                <p>${dateFormatted}</p>
+                <div style="font-size: 12px; color: #64748b; margin-top: 2px;">Payment Method: Card (Stripe)</div>
+            </div>
+        </div>
+
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>Description</th>
+                    <th style="text-align: right;">Amount</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>
+                        <strong>${planTitle} Subscription</strong>
+                        <div style="font-size: 12px; color: #64748b; margin-top: 2px;">Full workspace access, enterprise intelligence & agent roster</div>
+                    </td>
+                    <td style="text-align: right; font-weight: 700;">${amountFormatted}</td>
+                </tr>
+                <tr>
+                    <td style="color: #64748b;">Taxes & Regulatory Fees (0.00%)</td>
+                    <td style="text-align: right; color: #64748b;">$0.00</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="total-box">
+            <div class="total-label">Total Amount Paid</div>
+            <div class="total-val">${amountFormatted}</div>
+        </div>
+
+        <div class="footer">
+            Thank you for choosing Zien AI.<br/>
+            This is an official transaction receipt generated electronically. Questions? Contact support@zien.ai
+        </div>
+    </div>
+</body>
+</html>`;
+
+            const fileName = `Receipt-${invoiceRef}.html`;
+            const fileUri = `${FileSystem.cacheDirectory || FileSystem.documentDirectory}${fileName}`;
+            await FileSystem.writeAsStringAsync(fileUri, receiptHtml, {
+                encoding: FileSystem.EncodingType.UTF8,
+            });
+
+            if (await Sharing.isAvailableAsync()) {
+                await Sharing.shareAsync(fileUri, {
+                    mimeType: 'text/html',
+                    dialogTitle: `Download Receipt ${invoiceRef}`,
+                    UTI: 'public.html',
+                });
+            } else {
+                Alert.alert('Downloaded', `Receipt saved to: ${fileUri}`);
+            }
+        } catch (err: any) {
+            console.error('Download Receipt error:', err);
+            Alert.alert('Download Error', err?.message || 'Could not download receipt.');
+        } finally {
+            setIsDownloadingReceipt(false);
+            setDownloadingInvoiceId(null);
+        }
+    };
 
     // Open manage plan in-app browser
     const handleManagePlan = async () => {
@@ -284,7 +561,7 @@ export default function BillingPlan() {
                 customLogo={<AgencyLogo />}
                 customBackground={AGENCY_BG}
                 customHeaderBackground={colors.cardBackground}
-                backToMainRoute="/(main)/dashboard"
+                backToMainRoute="/(main)/agency"
                 isAgency={true}
             >
                 <View style={styles.loadingWrapper}>
@@ -361,7 +638,7 @@ export default function BillingPlan() {
             customLogo={<AgencyLogo />}
             customBackground={AGENCY_BG}
             customHeaderBackground={colors.cardBackground}
-            backToMainRoute="/(main)/dashboard"
+            backToMainRoute="/(main)/agency"
             isAgency={true}
         >
             <ScrollView
@@ -592,81 +869,65 @@ export default function BillingPlan() {
                             </View>
                         ) : invoicesData && invoicesData.length > 0 ? (
                             <View style={styles.invoicesList}>
-                                {invoicesData.map((inv, i) => (
-                                    <View
-                                        key={i}
-                                        style={[
-                                            styles.invoiceCard,
-                                            { backgroundColor: colors.cardBackground, borderColor: colors.cardBorder }
-                                        ]}
-                                    >
-                                        <View style={{ flex: 1 }}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                                <Text style={[styles.invoiceIdText, { color: colors.textPrimary }]}>
-                                                    INV-{inv.id}
-                                                </Text>
-                                                <View style={styles.paidBadge}>
-                                                    <Text style={styles.paidBadgeText}>{inv.status || 'Paid'}</Text>
-                                                </View>
-                                            </View>
-                                            <Text style={styles.invoiceDateText}>
-                                                {formatBillingDateLong(inv.date || inv.created_at)}
-                                            </Text>
-                                        </View>
+                                {invoicesData.map((inv, i) => {
+                                    const amountDisplay = formatInvoiceAmount(inv);
+                                    const dateTime = formatLedgerDateTime(inv);
+                                    const statusUpper = (inv.status || 'PAID').toUpperCase();
+                                    const titleDisplay = inv.desc || '1 × TEAM Plan';
 
-                                        <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                                            <Text style={[styles.invoiceAmountText, { color: colors.textPrimary }]}>
-                                                {getCurrencySymbol(inv.currency)}{inv.amount}
-                                            </Text>
-                                            <TouchableOpacity
-                                                style={styles.viewReceiptBtn}
-                                                onPress={handleManagePlan}
-                                                activeOpacity={0.8}
-                                            >
-                                                <MaterialCommunityIcons name="file-document-outline" size={13} color="#0F172A" />
-                                                <Text style={styles.viewReceiptBtnText}>Receipt</Text>
-                                            </TouchableOpacity>
+                                    return (
+                                        <View
+                                            key={inv.id ? String(inv.id) : String(i)}
+                                            style={[
+                                                styles.invoiceCard,
+                                                { backgroundColor: colors.cardBackground, borderColor: colors.cardBorder }
+                                            ]}
+                                        >
+                                            <View style={{ flex: 1, paddingRight: 10 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                                    <Text style={[styles.invoiceIdText, { color: colors.textPrimary }]} numberOfLines={1}>
+                                                        {titleDisplay}
+                                                    </Text>
+                                                    <View style={[styles.paidBadge, statusUpper === 'PAID' && { backgroundColor: '#DCFCE7' }]}>
+                                                        <Text style={[styles.paidBadgeText, statusUpper === 'PAID' && { color: '#15803D' }]}>
+                                                            {statusUpper}
+                                                        </Text>
+                                                    </View>
+                                                </View>
+
+                                                <Text style={styles.invoiceDateText}>
+                                                    {dateTime.date} • {dateTime.time}
+                                                </Text>
+                                            </View>
+
+                                            <View style={{ alignItems: 'flex-end', justifyContent: 'space-between', gap: 6 }}>
+                                                <Text style={[styles.invoiceAmountText, { color: colors.textPrimary }]}>
+                                                    {amountDisplay}
+                                                </Text>
+                                                <TouchableOpacity
+                                                    style={styles.viewReceiptBtn}
+                                                    onPress={() => handleDownloadReceipt(inv)}
+                                                    disabled={downloadingInvoiceId === String(inv.id)}
+                                                    activeOpacity={0.8}
+                                                >
+                                                    {downloadingInvoiceId === String(inv.id) ? (
+                                                        <ActivityIndicator size="small" color="#00a7b5" />
+                                                    ) : (
+                                                        <>
+                                                            <MaterialCommunityIcons name="file-document-outline" size={13} color="#0F172A" />
+                                                            <Text style={styles.viewReceiptBtnText}>Receipt</Text>
+                                                        </>
+                                                    )}
+                                                </TouchableOpacity>
+                                            </View>
                                         </View>
-                                    </View>
-                                ))}
+                                    );
+                                })}
                             </View>
                         ) : (
-                            /* Fallback initial invoice record for demonstration */
-                            <View style={styles.invoicesList}>
-                                <View
-                                    style={[
-                                        styles.invoiceCard,
-                                        { backgroundColor: colors.cardBackground, borderColor: colors.cardBorder }
-                                    ]}
-                                >
-                                    <View style={{ flex: 1 }}>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                            <Text style={[styles.invoiceIdText, { color: colors.textPrimary }]}>
-                                                INV-2026-0718
-                                            </Text>
-                                            <View style={styles.paidBadge}>
-                                                <Text style={styles.paidBadgeText}>Paid</Text>
-                                            </View>
-                                        </View>
-                                        <Text style={styles.invoiceDateText}>
-                                            July 18, 2026
-                                        </Text>
-                                    </View>
-
-                                    <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                                        <Text style={[styles.invoiceAmountText, { color: colors.textPrimary }]}>
-                                            $299.95
-                                        </Text>
-                                        <TouchableOpacity
-                                            style={styles.viewReceiptBtn}
-                                            onPress={handleManagePlan}
-                                            activeOpacity={0.8}
-                                        >
-                                            <MaterialCommunityIcons name="file-document-outline" size={13} color="#0F172A" />
-                                            <Text style={styles.viewReceiptBtnText}>Receipt</Text>
-                                        </TouchableOpacity>
-                                    </View>
-                                </View>
+                            <View style={{ paddingVertical: 36, alignItems: 'center' }}>
+                                <MaterialCommunityIcons name="receipt" size={36} color={colors.textSecondary} style={{ opacity: 0.5, marginBottom: 8 }} />
+                                <Text style={[styles.loadingText, { color: colors.textSecondary }]}>No invoices or transactions found.</Text>
                             </View>
                         )}
                     </View>
@@ -674,6 +935,205 @@ export default function BillingPlan() {
 
                 <View style={{ height: 60 }} />
             </ScrollView>
+
+            {/* Official Receipt Preview & Download Modal */}
+            <Modal
+                visible={selectedReceipt !== null}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setSelectedReceipt(null)}
+            >
+                <Pressable
+                    style={styles.receiptModalOverlay}
+                    onPress={() => setSelectedReceipt(null)}
+                >
+                    <Pressable
+                        style={[styles.receiptModalCard, { backgroundColor: colors.cardBackground }]}
+                        onPress={(e) => e.stopPropagation()}
+                    >
+                        {selectedReceipt && (() => {
+                            const invoiceRef = `INV-${selectedReceipt.id}`;
+                            const dateFormatted = formatInvoiceDate(selectedReceipt);
+                            const amountFormatted = formatInvoiceAmount(selectedReceipt);
+                            const clientName = (profile as any)?.first_name
+                                ? `${(profile as any).first_name} ${(profile as any).last_name || ''}`.trim()
+                                : (profile as any)?.company?.name || 'Zien Agency Owner';
+                            const clientEmail = (profile as any)?.email || 'billing@zien.ai';
+                            const planTitle = selectedReceipt.desc || billingData?.plan?.name || 'Agency Team Plan';
+                            const paymentMethod = selectedReceipt.method ? `${selectedReceipt.method} (Stripe)` : 'Card (Stripe)';
+                            const statusUpper = (selectedReceipt.status || 'PAID').toUpperCase();
+
+                            return (
+                                <>
+                                    {/* Modal Top Header */}
+                                    <View style={styles.receiptModalHeader}>
+                                        <View>
+                                            <Text style={[styles.receiptModalTitle, { color: colors.textPrimary }]}>
+                                                Receipt Preview
+                                            </Text>
+                                            <Text style={{ fontSize: 11, color: colors.textSecondary, fontWeight: '600', marginTop: 2 }}>
+                                                Official Statement
+                                            </Text>
+                                        </View>
+                                        <TouchableOpacity
+                                            onPress={() => setSelectedReceipt(null)}
+                                            style={[styles.receiptModalCloseCircle, { backgroundColor: colors.surfaceSoft }]}
+                                            hitSlop={8}
+                                        >
+                                            <MaterialCommunityIcons name="close" size={18} color={colors.textPrimary} />
+                                        </TouchableOpacity>
+                                    </View>
+
+                                    {/* Scrollable Receipt Body */}
+                                    <ScrollView
+                                        showsVerticalScrollIndicator={false}
+                                        contentContainerStyle={{ paddingBottom: 16 }}
+                                    >
+                                        {/* Paper Receipt Box */}
+                                        <View style={[styles.receiptPaperBox, { backgroundColor: colors.surfaceSoft, borderColor: colors.cardBorder }]}>
+                                            {/* Zien Brand Banner */}
+                                            <View style={styles.receiptBrandRow}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                                    <View style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: colors.accentTeal, alignItems: 'center', justifyContent: 'center' }}>
+                                                        <MaterialCommunityIcons name="lightning-bolt" size={18} color="#FFFFFF" />
+                                                    </View>
+                                                    <View>
+                                                        <Text style={{ fontSize: 16, fontWeight: '900', color: colors.textPrimary, letterSpacing: -0.5 }}>
+                                                            ZIEN
+                                                        </Text>
+                                                        <Text style={{ fontSize: 10, color: colors.textMuted, fontWeight: '600' }}>
+                                                            Enterprise Intelligence
+                                                        </Text>
+                                                    </View>
+                                                </View>
+                                                <View style={styles.receiptPaidPill}>
+                                                    <MaterialCommunityIcons name="check-circle" size={12} color="#16A34A" />
+                                                    <Text style={styles.receiptPaidPillText}>
+                                                        {(selectedReceipt.status || 'PAID').toUpperCase()}
+                                                    </Text>
+                                                </View>
+                                            </View>
+
+                                            <View style={styles.receiptDashedLine} />
+
+                                            {/* Metadata Row */}
+                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 }}>
+                                                <View>
+                                                    <Text style={styles.receiptMetaLabel}>INVOICE NUMBER</Text>
+                                                    <Text style={[styles.receiptMetaValue, { color: colors.textPrimary }]}>
+                                                        {invoiceRef}
+                                                    </Text>
+                                                </View>
+                                                <View style={{ alignItems: 'flex-end' }}>
+                                                    <Text style={styles.receiptMetaLabel}>PAYMENT DATE</Text>
+                                                    <Text style={[styles.receiptMetaValue, { color: colors.textPrimary }]}>
+                                                        {dateFormatted}
+                                                    </Text>
+                                                </View>
+                                            </View>
+
+                                            {/* Billed To Row */}
+                                            <View style={{ marginBottom: 14 }}>
+                                                <Text style={styles.receiptMetaLabel}>BILLED TO</Text>
+                                                <Text style={[styles.receiptMetaValue, { color: colors.textPrimary }]}>
+                                                    {clientName}
+                                                </Text>
+                                                <Text style={{ fontSize: 11, color: colors.textSecondary, fontWeight: '500', marginTop: 2 }}>
+                                                    {clientEmail}
+                                                </Text>
+                                            </View>
+
+                                            <View style={styles.receiptDashedLine} />
+
+                                            {/* Itemized breakdown */}
+                                            <View style={{ gap: 8, marginVertical: 4 }}>
+                                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                                                    <View style={{ flex: 1, paddingRight: 12 }}>
+                                                        <Text style={{ fontSize: 13, fontWeight: '800', color: colors.textPrimary }}>
+                                                            {planTitle}
+                                                        </Text>
+                                                        <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>
+                                                            {selectedReceipt.desc ? 'Processed via Stripe ledger' : 'Monthly agency workspace & platform modules'}
+                                                        </Text>
+                                                    </View>
+                                                    <Text style={{ fontSize: 14, fontWeight: '800', color: colors.textPrimary }}>
+                                                        {amountFormatted}
+                                                    </Text>
+                                                </View>
+
+                                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
+                                                    <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '500' }}>
+                                                        Taxes & Fees (0.00%)
+                                                    </Text>
+                                                    <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '600' }}>
+                                                        $0.00
+                                                    </Text>
+                                                </View>
+                                            </View>
+
+                                            <View style={styles.receiptDashedLine} />
+
+                                            {/* Total Row */}
+                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                                                <View>
+                                                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textSecondary }}>
+                                                        Total Amount Paid
+                                                    </Text>
+                                                    <Text style={{ fontSize: 10, color: colors.textMuted, marginTop: 2 }}>
+                                                        Processed via {paymentMethod}
+                                                    </Text>
+                                                </View>
+                                                <Text style={{ fontSize: 22, fontWeight: '900', color: colors.accentTeal }}>
+                                                    {amountFormatted}
+                                                </Text>
+                                            </View>
+                                        </View>
+
+                                        {/* Security Verification Badge */}
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 14 }}>
+                                            <MaterialCommunityIcons name="shield-check" size={15} color="#10B981" />
+                                            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textMuted }}>
+                                                Verified & secured enterprise payment
+                                            </Text>
+                                        </View>
+                                    </ScrollView>
+
+                                    {/* Bottom Buttons */}
+                                    <View style={styles.receiptModalFooter}>
+                                        <TouchableOpacity
+                                            style={[styles.receiptDownloadBtn, { backgroundColor: colors.accentTeal }]}
+                                            onPress={() => handleDownloadReceipt(selectedReceipt)}
+                                            disabled={isDownloadingReceipt}
+                                            activeOpacity={0.85}
+                                        >
+                                            {isDownloadingReceipt ? (
+                                                <ActivityIndicator size="small" color="#FFFFFF" />
+                                            ) : (
+                                                <>
+                                                    <MaterialCommunityIcons name="download" size={18} color="#FFFFFF" />
+                                                    <Text style={styles.receiptDownloadBtnText}>
+                                                        Download Receipt
+                                                    </Text>
+                                                </>
+                                            )}
+                                        </TouchableOpacity>
+
+                                        <TouchableOpacity
+                                            style={[styles.receiptCloseBtn, { borderColor: colors.cardBorder }]}
+                                            onPress={() => setSelectedReceipt(null)}
+                                            activeOpacity={0.7}
+                                        >
+                                            <Text style={[styles.receiptCloseBtnText, { color: colors.textSecondary }]}>
+                                                Close
+                                            </Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                </>
+                            );
+                        })()}
+                    </Pressable>
+                </Pressable>
+            </Modal>
         </DashboardLayout>
     );
 }
@@ -1005,6 +1465,73 @@ const getStyles = (colors: any) => StyleSheet.create({
     historyTabWrap: {
         gap: 16,
     },
+    ledgerCard: {
+        borderRadius: 16,
+        borderWidth: 1,
+        overflow: 'hidden',
+        paddingVertical: 18,
+    },
+    ledgerHeader: {
+        paddingHorizontal: 18,
+        marginBottom: 16,
+        gap: 4,
+    },
+    ledgerTitle: {
+        fontSize: 18,
+        fontWeight: '900',
+        letterSpacing: -0.3,
+    },
+    ledgerSubtitle: {
+        fontSize: 12,
+        fontWeight: '500',
+    },
+    ledgerTableHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 18,
+        paddingVertical: 12,
+        borderTopWidth: 1,
+        borderBottomWidth: 1,
+    },
+    ledgerColHeader: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    ledgerTableRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 18,
+        paddingVertical: 16,
+        borderBottomWidth: 1,
+    },
+    ledgerDateText: {
+        fontSize: 13,
+        fontWeight: '800',
+    },
+    ledgerTimeText: {
+        fontSize: 11,
+        fontWeight: '500',
+        marginTop: 2,
+    },
+    ledgerDescText: {
+        fontSize: 13,
+        fontWeight: '600',
+        lineHeight: 18,
+    },
+    ledgerAmountText: {
+        fontSize: 14,
+        fontWeight: '800',
+    },
+    ledgerPaidBadge: {
+        paddingHorizontal: 10,
+        paddingVertical: 3,
+        borderRadius: 12,
+    },
+    ledgerPaidBadgeText: {
+        fontSize: 11,
+        fontWeight: '800',
+        letterSpacing: 0.3,
+    },
     historyHeader: {
         gap: 4,
     },
@@ -1047,17 +1574,129 @@ const getStyles = (colors: any) => StyleSheet.create({
     viewReceiptBtn: {
         flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'center',
         gap: 4,
         backgroundColor: '#F8FAFC',
         borderWidth: 1,
         borderColor: '#E2E8F0',
         paddingHorizontal: 8,
-        paddingVertical: 4,
+        paddingVertical: 5,
         borderRadius: 6,
+        minWidth: 70,
+        minHeight: 28,
     },
     viewReceiptBtnText: {
         fontSize: 10.5,
         fontWeight: '700',
         color: '#0F172A',
+    },
+    receiptModalOverlay: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.65)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 20,
+    },
+    receiptModalCard: {
+        width: '100%',
+        maxWidth: 440,
+        maxHeight: '90%',
+        borderRadius: 24,
+        padding: 22,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.25,
+        shadowRadius: 20,
+        elevation: 10,
+    },
+    receiptModalHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 16,
+    },
+    receiptModalTitle: {
+        fontSize: 18,
+        fontWeight: '900',
+        letterSpacing: -0.3,
+    },
+    receiptModalCloseCircle: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    receiptPaperBox: {
+        borderRadius: 16,
+        borderWidth: 1,
+        padding: 18,
+    },
+    receiptBrandRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 12,
+    },
+    receiptPaidPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        backgroundColor: '#DCFCE7',
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 20,
+    },
+    receiptPaidPillText: {
+        fontSize: 11,
+        fontWeight: '900',
+        color: '#16A34A',
+    },
+    receiptDashedLine: {
+        height: 1,
+        borderWidth: 1,
+        borderColor: '#CBD5E1',
+        borderStyle: 'dashed',
+        marginVertical: 12,
+    },
+    receiptMetaLabel: {
+        fontSize: 10,
+        fontWeight: '800',
+        color: '#94A3B8',
+        letterSpacing: 0.5,
+        marginBottom: 2,
+    },
+    receiptMetaValue: {
+        fontSize: 13,
+        fontWeight: '800',
+    },
+    receiptModalFooter: {
+        flexDirection: 'column',
+        gap: 10,
+        marginTop: 16,
+    },
+    receiptDownloadBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        height: 48,
+        borderRadius: 14,
+    },
+    receiptDownloadBtnText: {
+        color: '#FFFFFF',
+        fontSize: 14,
+        fontWeight: '800',
+    },
+    receiptCloseBtn: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        height: 42,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    receiptCloseBtnText: {
+        fontSize: 13,
+        fontWeight: '700',
     },
 });

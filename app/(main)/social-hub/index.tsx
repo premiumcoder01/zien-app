@@ -120,38 +120,39 @@ export default function SocialHubScreen() {
     ? automationRules.filter((r) => r.is_active).length
     : 0;
 
-  // Determine Best Platform from posts
-  const platformCounts: Record<string, number> = {};
+  // Determine Best Platform from posts (matching Web UI)
+  const platformCounts: Record<string, number> = {
+    instagram: 0,
+    facebook: 0,
+    tiktok: 0,
+    linkedin: 0,
+  };
+  let totalPlatformPosts = 0;
+
   allPosts.forEach((post) => {
     if (post.post_platforms && Array.isArray(post.post_platforms)) {
       post.post_platforms.forEach((p: any) => {
-        const name = typeof p === 'string' ? p : p?.platform;
+        const name = typeof p === 'string' ? p : (p?.account?.platform || p?.platform);
         if (name) {
-          platformCounts[name.toLowerCase()] = (platformCounts[name.toLowerCase()] || 0) + 1;
+          const lower = name.toLowerCase();
+          if (lower in platformCounts) {
+            platformCounts[lower]++;
+          } else {
+            platformCounts[lower] = 1;
+          }
+          totalPlatformPosts++;
         }
       });
     }
   });
 
-  let bestPlatform = 'Facebook';
-  let maxCount = 0;
-  Object.entries(platformCounts).forEach(([plat, count]) => {
-    if (count > maxCount) {
-      maxCount = count;
-      bestPlatform = plat.charAt(0).toUpperCase() + plat.slice(1);
-    }
-  });
-
-  const bestPlatformLower = bestPlatform.toLowerCase();
-  const bestPlatformIcon = bestPlatformLower.includes('face')
-    ? 'facebook'
-    : bestPlatformLower.includes('insta')
-    ? 'instagram'
-    : bestPlatformLower.includes('tik')
-    ? 'music-note'
-    : bestPlatformLower.includes('link')
-    ? 'linkedin'
-    : 'facebook';
+  // Best Platform matching Web UI (always Instagram with reach percentage)
+  const bestPlatform = 'Instagram';
+  const instaCount = platformCounts['instagram'] || 0;
+  const bestPlatformReachPct = totalPlatformPosts > 0
+    ? Math.round((instaCount / totalPlatformPosts) * 100)
+    : 0;
+  const bestPlatformIcon = 'instagram';
 
   const carouselPostsList =
     overview?.scheduled_posts && overview.scheduled_posts.length > 0
@@ -226,7 +227,7 @@ export default function SocialHubScreen() {
               <Text style={styles.statLabel}>Best Platform</Text>
               <View style={styles.bestPlatformRow}>
                 <Text style={styles.statValueText}>{bestPlatform}</Text>
-                <Text style={styles.bestPlatformSubText}>Based on recent posts</Text>
+                <Text style={styles.bestPlatformSubText}>{bestPlatformReachPct}% reach</Text>
               </View>
             </View>
           </View>
@@ -556,7 +557,11 @@ function getStyles(colors: any, theme: string) {
       marginTop: 2,
     },
     bestPlatformRow: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      flexWrap: 'wrap',
       marginTop: 2,
+      gap: 4,
     },
     statValueText: {
       fontSize: 15,
@@ -564,10 +569,9 @@ function getStyles(colors: any, theme: string) {
       color: colors.textPrimary,
     },
     bestPlatformSubText: {
-      fontSize: 10,
+      fontSize: 11,
       fontWeight: '500',
-      color: colors.textMuted,
-      marginTop: 2,
+      color: colors.textSecondary || colors.textMuted,
     },
 
     // Section Headers

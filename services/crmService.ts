@@ -2977,4 +2977,113 @@ export const generateCRMAutomationWithAI = async (
     }
 };
 
+export interface CRMDealTrigger {
+    stage_name: string;
+    type: string;
+    active: boolean;
+}
+
+export const getCRMDealTriggers = async (accessToken: string): Promise<CRMDealTrigger[]> => {
+    if (!accessToken) return [];
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+        const headers = getCRMAuthHeaders(accessToken);
+        let response = await fetch(`${CRM_API_BASE_URL}/solo/crm/deal-triggers`, {
+            method: 'GET',
+            signal: controller.signal,
+            headers,
+        });
+
+        if (!response.ok) {
+            try {
+                const fallbackRes = await fetch(`https://zien.ai/api/solo/crm/deal-triggers`, {
+                    method: 'GET',
+                    headers,
+                });
+                if (fallbackRes.ok) {
+                    response = fallbackRes;
+                }
+            } catch {}
+        }
+
+        const data = await response.json().catch(() => ([]));
+        if (!response.ok) {
+            throw new Error(data.message || `Server error: ${response.status}`);
+        }
+
+        const list = Array.isArray(data) ? data : (data?.triggers || data?.data || []);
+        return list.map((item: any) => ({
+            stage_name: String(item.stage_name || item.name || ''),
+            type: String(item.type || item.action || 'Schedule Follow-up Call'),
+            active: Boolean(item.active === true || item.active === 1 || item.active === 'true'),
+        }));
+    } catch (error: unknown) {
+        if (error instanceof Error && error.name === 'AbortError') {
+            throw new Error('Request timed out.');
+        }
+        throw error;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+};
+
+export const updateCRMDealTriggers = async (accessToken: string, triggers: CRMDealTrigger[]): Promise<CRMDealTrigger[]> => {
+    if (!accessToken) return [];
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+        const headers = getCRMAuthHeaders(accessToken);
+        const payload = {
+            triggers: triggers.map(t => ({
+                stage_name: t.stage_name,
+                type: t.type || 'Schedule Follow-up Call',
+                active: Boolean(t.active),
+            }))
+        };
+
+        let response = await fetch(`${CRM_API_BASE_URL}/solo/crm/deal-triggers`, {
+            method: 'PUT',
+            signal: controller.signal,
+            headers,
+            body: JSON.stringify(payload),
+        });
+
+        if (!response.ok) {
+            try {
+                const fallbackRes = await fetch(`https://zien.ai/api/solo/crm/deal-triggers`, {
+                    method: 'PUT',
+                    headers,
+                    body: JSON.stringify(payload),
+                });
+                if (fallbackRes.ok) {
+                    response = fallbackRes;
+                }
+            } catch {}
+        }
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(data.message || `Server error: ${response.status}`);
+        }
+
+        const list = Array.isArray(data) ? data : (data?.triggers || data?.data || triggers);
+        return list.map((item: any) => ({
+            stage_name: String(item.stage_name || item.name || ''),
+            type: String(item.type || item.action || 'Schedule Follow-up Call'),
+            active: Boolean(item.active === true || item.active === 1 || item.active === 'true'),
+        }));
+    } catch (error: unknown) {
+        if (error instanceof Error && error.name === 'AbortError') {
+            throw new Error('Request timed out.');
+        }
+        throw error;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+};
+
+
 

@@ -153,7 +153,8 @@ export default function LoginScreen() {
       await login(
         backendResponse.access_token,
         backendResponse.role,
-        backendResponse.complete_profile
+        backendResponse.complete_profile,
+        backendResponse.redirect_to
       );
     } catch (error: any) {
       console.error('Microsoft Sign-in Error:', error);
@@ -187,7 +188,8 @@ export default function LoginScreen() {
       await login(
         backendResponse.access_token,
         backendResponse.role,
-        backendResponse.complete_profile
+        backendResponse.complete_profile,
+        backendResponse.redirect_to
       );
 
     } catch (error: any) {
@@ -347,11 +349,11 @@ export default function LoginScreen() {
         return;
       }
 
-      const { access_token, role, complete_profile } = response;
+      const { access_token, role, complete_profile, redirect_to } = response;
 
       // Store token, role and profile status in context & storage
       // Redirection will be handled automatically by AuthContext's protector effect
-      await login(access_token, role, complete_profile);
+      await login(access_token, role, complete_profile, redirect_to);
     } catch (error: any) {
       console.error('Login Error:', error.message);
       // If it's a general login error, we might still want an alert or a general error message

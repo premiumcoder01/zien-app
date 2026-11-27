@@ -125,6 +125,14 @@ export default function AnalyticsScreen() {
   // Use filtered posts directly matching Web UI
   const displayPosts = filteredPosts;
 
+  useEffect(() => {
+    if (posts && posts.length > 0) {
+      console.log('📊 [Analytics API] Total Posts:', posts.length);
+      console.log('📊 [Analytics API] Current Filter:', timeframe, 'Matching Posts:', displayPosts.length);
+      console.log('📊 [Analytics API] Posts Data:', JSON.stringify(displayPosts, null, 2));
+    }
+  }, [posts, timeframe, displayPosts]);
+
   // Reset selected bar when timeframe changes
   const handleTimeframeChange = (tf: TimeframeType) => {
     setTimeframe(tf);
@@ -226,24 +234,27 @@ export default function AnalyticsScreen() {
     }[] = [];
 
     if (timeframe === 'Today') {
-      // 12 time slots: 1 AM, 3 AM, 5 AM, 7 AM, 9 AM, 11 AM, 1 PM, 3 PM, 5 PM, 7 PM, 9 PM, 11 PM
-      const hours = ['1 AM', '3 AM', '5 AM', '7 AM', '9 AM', '11 AM', '1 PM', '3 PM', '5 PM', '7 PM', '9 PM', '11 PM'];
-      buckets = hours.map(h => ({
-        label: h,
-        fullLabel: `${h} (Today)`,
-        facebook: 0,
-        instagram: 0,
-        linkedin: 0,
-        tiktok: 0,
-        total: 0,
-      }));
+      // 24 hourly time slots (1, 2, 3, 4...): 1 hour each, no skipping
+      buckets = Array.from({ length: 24 }, (_, hour) => {
+        const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+        const ampm = hour < 12 ? 'AM' : 'PM';
+        return {
+          label: `${hour12}`,
+          fullLabel: `${hour12} ${ampm} (Today)`,
+          facebook: 0,
+          instagram: 0,
+          linkedin: 0,
+          tiktok: 0,
+          total: 0,
+        };
+      });
 
       displayPosts.forEach(post => {
         const dStr = post.published_at || post.scheduled_at || post.created_at;
         if (!dStr) return;
         const d = new Date(dStr);
         const hour = d.getHours();
-        const bucketIdx = Math.min(11, Math.floor(hour / 2));
+        const bucketIdx = Math.min(23, Math.max(0, hour));
 
         post.post_platforms?.forEach((platObj: any) => {
           const pName = platObj.account?.platform?.toLowerCase();
@@ -570,21 +581,16 @@ export default function AnalyticsScreen() {
                         const liPct = bucket.total > 0 ? (bucket.linkedin / bucket.total) * 100 : 0;
                         const ttPct = bucket.total > 0 ? (bucket.tiktok / bucket.total) * 100 : 0;
                         const isSelected = selectedBarIdx === idx;
-                        const isCurrent = idx === activityBuckets.length - 1;
 
                         return (
                           <Pressable
                             key={idx}
-                            style={[
-                              styles.barColumn,
-                              isSelected && styles.barColumnSelected,
-                              isCurrent && !isSelected && styles.barColumnCurrent,
-                            ]}
+                            style={styles.barColumn}
                             onPress={() => setSelectedBarIdx(selectedBarIdx === idx ? null : idx)}
                             hitSlop={4}
                           >
                             {/* Number label above bar */}
-                            <Text style={[styles.barTopTotalText, isCurrent && styles.barTopTotalTextCurrent]}>
+                            <Text style={styles.barTopTotalText}>
                               {bucket.total > 0 ? bucket.total : ''}
                             </Text>
 
@@ -602,7 +608,7 @@ export default function AnalyticsScreen() {
                               )}
                             </View>
 
-                            <Text style={[styles.barXLabel, isSelected && styles.barXLabelSelected, isCurrent && styles.barXLabelCurrent]}>
+                            <Text style={[styles.barXLabel, isSelected && styles.barXLabelSelected]}>
                               {bucket.label}
                             </Text>
                           </Pressable>
@@ -1041,22 +1047,12 @@ function getStyles(colors: any, isDark: boolean) {
       paddingHorizontal: 2,
       borderRadius: 8,
     },
-    barColumnSelected: {
-      backgroundColor: isDark ? 'rgba(0,167,181,0.15)' : 'rgba(0,167,181,0.08)',
-    },
-    barColumnCurrent: {
-      backgroundColor: isDark ? 'rgba(0,167,181,0.1)' : 'rgba(0,167,181,0.05)',
-    },
     barTopTotalText: {
       fontSize: 11,
       fontWeight: '900',
       color: colors.textPrimary,
       marginBottom: 4,
       height: 16,
-    },
-    barTopTotalTextCurrent: {
-      color: '#00a7b5',
-      fontWeight: '900',
     },
     barTrack: {
       width: 24,
@@ -1090,10 +1086,6 @@ function getStyles(colors: any, isDark: boolean) {
     barXLabelSelected: {
       fontWeight: '900',
       color: colors.textPrimary,
-    },
-    barXLabelCurrent: {
-      fontWeight: '900',
-      color: '#00a7b5',
     },
     legendRowCenter: {
       flexDirection: 'row',

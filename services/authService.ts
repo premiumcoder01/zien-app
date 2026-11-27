@@ -63,6 +63,56 @@ export interface UserProfile {
   address?: string;
   license_number?: string;
   credits?: UserCredits | number;
+  activeAddons?: string[];
+  logo_url?: string | null;
+  signature_url?: string | null;
+  signature_image?: string | null;
+  logo?: string | null;
+  signature?: string | null;
+}
+
+export function isAgencyRole(role?: string | null, profile?: any): boolean {
+  if (role) {
+    const r = String(role).toLowerCase().trim();
+    if (
+      r === 'agency' ||
+      r === 'agency_user' ||
+      r === 'agency_owner' ||
+      r === 'agency_admin' ||
+      r === 'agency-owner' ||
+      r === 'agency-admin' ||
+      r === 'company_owner' ||
+      r === 'company_admin' ||
+      r === 'team' ||
+      r === 'team_leader' ||
+      r === 'team_owner' ||
+      r.includes('agency') ||
+      r.includes('company_owner')
+    ) {
+      return true;
+    }
+  }
+
+  if (profile) {
+    if (profile.is_agency === true || profile.is_agency === 1 || profile.is_agency === 'true') {
+      return true;
+    }
+    if (profile.is_owner === true && (profile.company_id || profile.role_id === 2)) {
+      return true;
+    }
+    if (profile.company_id && Number(profile.company_id) > 0) {
+      return true;
+    }
+    if (profile.user_type === 'agency' || profile.user_type === 'agency_user') {
+      return true;
+    }
+    const pRole = String(profile.role || profile.role_name || profile.company_role || '').toLowerCase();
+    if (pRole.includes('agency') || pRole.includes('company_owner') || pRole.includes('team_leader')) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export const loginAgent = async (payload: LoginRequest): Promise<LoginResponse> => {
@@ -122,11 +172,23 @@ export const loginAgent = async (payload: LoginRequest): Promise<LoginResponse> 
       throw new Error('Login failed: No access token received from server.');
     }
 
+    let detectedRole = data.role || data.user?.role || data.data?.role || '';
+    const redirectTo = data.redirect_to || data.data?.redirect_to || '';
+    const hasCompany = Boolean(data.company_id || data.user?.company_id || data.user?.is_owner || data.is_owner);
+
+    if (
+      redirectTo.toLowerCase().includes('agency') ||
+      isAgencyRole(detectedRole, data.user) ||
+      hasCompany
+    ) {
+      detectedRole = 'agency_user';
+    }
+
     return {
       access_token: accessToken,
-      role: data.role || '',
+      role: detectedRole || data.role || '',
       complete_profile: data.complete_profile ?? false,
-      redirect_to: data.redirect_to || '',
+      redirect_to: redirectTo,
       is_subscription: data.is_subscription ?? true,
     };
   } catch (error: unknown) {
@@ -234,6 +296,37 @@ export const getProfile = async (accessToken: string): Promise<UserProfile> => {
       throw new Error(errorMsg);
     }
 
+    // Also fetch /teams/settings/profile to get complete branding and profile settings (logo_url, signature_url, etc.)
+    const profileUrls = [
+      'https://zien.ai/api/teams/settings/profile',
+      `${API_BASE_URL}/teams/settings/profile`,
+    ];
+    for (const pUrl of profileUrls) {
+      try {
+        const settingsRes = await fetch(pUrl, {
+          method: 'GET',
+          headers,
+        });
+        if (settingsRes.ok) {
+          const settingsData = await settingsRes.json();
+          if (settingsData && typeof settingsData === 'object') {
+            const actualData = settingsData.data && typeof settingsData.data === 'object' ? settingsData.data : settingsData;
+            Object.assign(data, actualData);
+            if (actualData.logo_url) data.logo_url = actualData.logo_url;
+            if (actualData.signature_url) data.signature_url = actualData.signature_url;
+            if (actualData.signature_image) {
+              data.signature_image = actualData.signature_image;
+              data.signature_url = data.signature_url || actualData.signature_image;
+            }
+            console.log(`✅ [getProfile] Successfully merged settings from ${pUrl}, logo_url:`, data.logo_url, 'signature_image:', data.signature_image);
+            break;
+          }
+        }
+      } catch (e) {
+        console.warn(`Optional teams/settings/profile fetch failed for ${pUrl}:`, e);
+      }
+    }
+
     console.log('✅ [API PROFILE DATA]:', JSON.stringify(data, null, 2));
     return data as UserProfile;
   } catch (error: unknown) {
@@ -258,6 +351,11 @@ export interface UpdateProfileRequest {
   license_number?: string;
   address?: string;
   country_code?: string;
+  logo_url?: string | null;
+  logo?: string | null;
+  signature_url?: string | null;
+  signature_image?: string | null;
+  signature?: string | null;
 }
 
 export const updateProfile = async (
@@ -346,11 +444,23 @@ export const loginWithGoogle = async (payload: GoogleLoginRequest): Promise<Logi
       throw new Error('Google login failed: No access token received from server.');
     }
 
+    let detectedRole = data.role || data.user?.role || data.data?.role || '';
+    const redirectTo = data.redirect_to || data.data?.redirect_to || '';
+    const hasCompany = Boolean(data.company_id || data.user?.company_id || data.user?.is_owner || data.is_owner);
+
+    if (
+      redirectTo.toLowerCase().includes('agency') ||
+      isAgencyRole(detectedRole, data.user) ||
+      hasCompany
+    ) {
+      detectedRole = 'agency_user';
+    }
+
     return {
       access_token: accessToken,
-      role: data.role || '',
+      role: detectedRole || data.role || '',
       complete_profile: data.complete_profile ?? false,
-      redirect_to: data.redirect_to || '',
+      redirect_to: redirectTo,
     };
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -402,11 +512,23 @@ export const loginWithMicrosoft = async (payload: MicrosoftLoginRequest): Promis
       throw new Error('Microsoft login failed: No access token received from server.');
     }
 
+    let detectedRole = data.role || data.user?.role || data.data?.role || '';
+    const redirectTo = data.redirect_to || data.data?.redirect_to || '';
+    const hasCompany = Boolean(data.company_id || data.user?.company_id || data.user?.is_owner || data.is_owner);
+
+    if (
+      redirectTo.toLowerCase().includes('agency') ||
+      isAgencyRole(detectedRole, data.user) ||
+      hasCompany
+    ) {
+      detectedRole = 'agency_user';
+    }
+
     return {
       access_token: accessToken,
-      role: data.role || '',
+      role: detectedRole || data.role || '',
       complete_profile: data.complete_profile ?? false,
-      redirect_to: data.redirect_to || '',
+      redirect_to: redirectTo,
     };
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -463,11 +585,23 @@ export const loginWithApple = async (payload: AppleLoginRequest): Promise<LoginR
       throw new Error('Apple login failed: No access token received from server.');
     }
 
+    let detectedRole = data.role || data.user?.role || data.data?.role || '';
+    const redirectTo = data.redirect_to || data.data?.redirect_to || '';
+    const hasCompany = Boolean(data.company_id || data.user?.company_id || data.user?.is_owner || data.is_owner);
+
+    if (
+      redirectTo.toLowerCase().includes('agency') ||
+      isAgencyRole(detectedRole, data.user) ||
+      hasCompany
+    ) {
+      detectedRole = 'agency_user';
+    }
+
     return {
       access_token: accessToken,
-      role: data.role || '',
+      role: detectedRole || data.role || '',
       complete_profile: data.complete_profile ?? false,
-      redirect_to: data.redirect_to || '',
+      redirect_to: redirectTo,
     };
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -709,11 +843,23 @@ export const registerMobileIos = async (payload: RegisterMobileIosRequest): Prom
     }
 
     console.log('=== iOS REGISTER SUCCESS === role:', data.role);
+    let detectedRole = data.role || data.user?.role || data.data?.role || '';
+    const redirectTo = data.redirect_to || data.data?.redirect_to || '';
+    const hasCompany = Boolean(data.company_id || data.user?.company_id || data.user?.is_owner || data.is_owner);
+
+    if (
+      redirectTo.toLowerCase().includes('agency') ||
+      isAgencyRole(detectedRole, data.user) ||
+      hasCompany
+    ) {
+      detectedRole = 'agency_user';
+    }
+
     return {
       access_token: accessToken,
-      role: data.role || '',
+      role: detectedRole || data.role || '',
       complete_profile: data.complete_profile ?? false,
-      redirect_to: data.redirect_to || '',
+      redirect_to: redirectTo,
     };
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'AbortError') {

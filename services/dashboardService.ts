@@ -487,13 +487,20 @@ export const getWebsitePlans = async (): Promise<WebsitePlansResponse> => {
 
 export interface TeamInvoice {
   id: string | number;
+  timestamp?: number;
   date?: string;
-  created_at?: string;
-  amount: string | number;
+  time?: string;
+  amt?: string;
+  amount?: string | number;
   currency?: string;
   status: string;
-  invoice_url?: string;
+  desc?: string;
+  description?: string;
+  method?: string;
+  pdf?: string;
   pdf_url?: string;
+  invoice_url?: string;
+  created_at?: string;
 }
 
 export const getTeamInvoices = async (accessToken?: string): Promise<TeamInvoice[]> => {
@@ -568,23 +575,79 @@ export const createEmployee = async (accessToken: string | undefined, data: any)
 export const updateEmployeeStatus = async (accessToken: string | undefined, employeeId: number, companyId: number, status: number): Promise<any> => {
   let token = accessToken || (await AsyncStorage.getItem('access_token')) || '';
   const headers = getDashboardAuthHeaders(token);
-  let response = await fetch(`${API_BASE_URL}/teams/employees/${employeeId}/status`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify({ company_id: companyId, status }),
-  });
-  if (!response.ok) {
-    try {
-      const altUrl = API_BASE_URL.includes('staging-api.zien.ai')
-        ? `https://api.zien.ai/api/teams/employees/${employeeId}/status`
-        : `https://api.zien.ai/api/teams/employees/${employeeId}/status`;
-      const fb = await fetch(altUrl, { method: 'PUT', headers, body: JSON.stringify({ company_id: companyId, status }) });
-      if (fb.ok) response = fb;
-    } catch {}
-  }
-  if (!response.ok) throw new Error('Failed to update employee status');
-  const text = await response.text();
-  return text ? JSON.parse(text) : { success: true };
+  const payload = { company_id: companyId, status: Number(status) };
+  let lastError = 'Failed to update employee status';
+
+  // Strategy 1: Standard PUT on API_BASE_URL status endpoint
+  try {
+    let response = await fetch(`${API_BASE_URL}/teams/employees/${employeeId}/status`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      const text = await response.text();
+      return text ? JSON.parse(text) : { success: true };
+    }
+    const errObj = await response.json().catch(() => null);
+    if (errObj?.message) lastError = errObj.message;
+  } catch {}
+
+  // Strategy 2: PATCH on API_BASE_URL status endpoint
+  try {
+    let response = await fetch(`${API_BASE_URL}/teams/employees/${employeeId}/status`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      const text = await response.text();
+      return text ? JSON.parse(text) : { success: true };
+    }
+  } catch {}
+
+  // Strategy 3: PUT on Web domain status endpoint (zien.ai)
+  try {
+    let response = await fetch(`https://zien.ai/api/teams/employees/${employeeId}/status`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      const text = await response.text();
+      return text ? JSON.parse(text) : { success: true };
+    }
+  } catch {}
+
+  // Strategy 4: PATCH on Web domain status endpoint (zien.ai)
+  try {
+    let response = await fetch(`https://zien.ai/api/teams/employees/${employeeId}/status`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      const text = await response.text();
+      return text ? JSON.parse(text) : { success: true };
+    }
+  } catch {}
+
+  // Strategy 5: General employee update endpoint PUT
+  try {
+    let response = await fetch(`${API_BASE_URL}/teams/employees/${employeeId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      const text = await response.text();
+      return text ? JSON.parse(text) : { success: true };
+    }
+    const errObj = await response.json().catch(() => null);
+    if (errObj?.message) lastError = errObj.message;
+  } catch {}
+
+  throw new Error(lastError);
 };
 
 export const deleteEmployee = async (accessToken: string | undefined, employeeId: number, companyId: number): Promise<any> => {
@@ -826,43 +889,84 @@ export const getTeamBrandingSettings = async (accessToken: string): Promise<Team
 
 export const updateTeamBrandingSettings = async (
   accessToken: string,
-  data: Partial<TeamBrandingSettings>
+  data: Partial<TeamBrandingSettings> & { logo_url?: string | null; signature_image?: string | null }
 ): Promise<TeamBrandingSettings> => {
-  const response = await fetch(`${API_BASE_URL}/teams/settings/branding`, {
-    method: 'PATCH',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(data),
-  });
-  if (!response.ok) throw new Error('Failed to update team branding settings');
-  return response.json();
+  const urls = [
+    'https://zien.ai/api/teams/settings/branding',
+    `${API_BASE_URL}/teams/settings/branding`,
+  ];
+  let lastError: any = null;
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Cookie': `website_access_token=${accessToken}; access_token=${accessToken}`,
+        },
+        body: JSON.stringify(data),
+      });
+      if (response.ok) {
+        return response.json();
+      }
+      const errJson = await response.json().catch(() => ({}));
+      lastError = new Error(errJson.message || `Failed to update team branding settings (${response.status})`);
+    } catch (e: any) {
+      lastError = e;
+    }
+  }
+  throw lastError || new Error('Failed to update team branding settings');
+};
+
+export const uploadBrandingAsset = async (
+  accessToken: string,
+  fileUri: string,
+  type: 'logo' | 'signature' = 'logo'
+): Promise<{ url: string; key?: string }> => {
+  const formData = new FormData();
+  const filename = fileUri.split('/').pop() || (type === 'logo' ? 'logo.png' : 'signature.png');
+  const match = /\.(\w+)$/.exec(filename);
+  const fileType = match ? `image/${match[1]}` : 'image/png';
+  // @ts-ignore
+  formData.append('file', { uri: fileUri, name: filename, type: fileType });
+  formData.append('type', type);
+
+  const urls = [
+    'https://zien.ai/api/shared/upload/card-asset',
+    `${API_BASE_URL}/shared/upload/card-asset`,
+  ];
+  let lastErr: any = null;
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': `Bearer ${accessToken}`,
+        },
+        body: formData,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data?.url) {
+        return data;
+      }
+      if (!response.ok) {
+        lastErr = new Error(data.message || 'Asset upload failed');
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('Asset upload failed');
 };
 
 export const uploadBrandingLogo = async (
   accessToken: string,
   fileUri: string
 ): Promise<{ url: string; key: string }> => {
-  const formData = new FormData();
-  const filename = fileUri.split('/').pop() || 'logo.jpg';
-  const match = /\.(\w+)$/.exec(filename);
-  const fileType = match ? `image/${match[1]}` : 'image/jpeg';
-  // @ts-ignore
-  formData.append('file', { uri: fileUri, name: filename, type: fileType });
-  formData.append('type', 'logo');
-
-  const response = await fetch(`${API_BASE_URL}/shared/upload/card-asset`, {
-    method: 'POST',
-    headers: {
-      'Accept': 'application/json',
-      'Authorization': `Bearer ${accessToken}`,
-    },
-    body: formData,
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.message || 'Logo upload failed');
-  return data;
+  return uploadBrandingAsset(accessToken, fileUri, 'logo') as any;
 };
 
 export const getTeamPaymentMethods = async (accessToken: string): Promise<PaymentMethodDetail[]> => {
@@ -923,6 +1027,61 @@ export const createSupportTicket = async (
     throw new Error(data?.message || data?.error || 'Failed to submit support ticket');
   }
   return data;
+};
+
+export interface SupportTicket {
+  id: number;
+  ticket_id?: string;
+  category: string;
+  priority: string;
+  subject: string;
+  description: string;
+  status?: string | number;
+  created_at?: string;
+  updated_at?: string;
+  admin_reply?: string | null;
+  responses?: Array<{
+    id: number;
+    message: string;
+    created_at: string;
+    is_admin?: boolean;
+    sender?: string;
+  }>;
+}
+
+export const getSupportTickets = async (accessToken: string): Promise<SupportTicket[]> => {
+  const headers = {
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${accessToken}`,
+    'token': accessToken,
+    'Cookie': `website_access_token=${accessToken}; access_token=${accessToken}; token=${accessToken}; auth_token=${accessToken}`
+  };
+
+  try {
+    let response = await fetch('https://api.zien.ai/api/support-ticket', { method: 'GET', headers });
+    if (!response.ok && (response.status === 404 || response.status === 401)) {
+      response = await fetch(`${API_BASE_URL}/teams/support-ticket`, { method: 'GET', headers });
+    }
+
+    if (!response.ok) {
+      response = await fetch(`${API_BASE_URL}/teams/support-tickets`, { method: 'GET', headers });
+    }
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      return [];
+    }
+
+    if (Array.isArray(data)) return data;
+    if (data?.tickets && Array.isArray(data.tickets)) return data.tickets;
+    if (data?.data && Array.isArray(data.data)) return data.data;
+    if (data?.data?.tickets && Array.isArray(data.data.tickets)) return data.data.tickets;
+    return [];
+  } catch (error) {
+    console.log('[getSupportTickets error]:', error);
+    return [];
+  }
 };
 
 export const updateTeamCapacity = async (

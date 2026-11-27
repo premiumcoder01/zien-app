@@ -20,6 +20,8 @@ import {
 } from '@/services/billingService';
 import { openAppleSubscriptionSettings, restoreApplePurchases, getAddonSku, getPlanSku, purchaseAppleSubscription } from '@/services/appleIapService';
 import * as WebBrowser from 'expo-web-browser';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
@@ -37,6 +39,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  TouchableOpacity,
   View
 } from 'react-native';
 
@@ -136,12 +139,131 @@ export default function BillingUsageScreen() {
   // Modals state
   const [showPlanModal, setShowPlanModal] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<SoloInvoice | null>(null);
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [showCancelAddonModal, setShowCancelAddonModal] = useState<SoloAddon | null>(null);
 
   const MANAGE_BILLING_URL = 'https://zien.ai/dashboard/billing';
   const openManageOnWebsite = () => {
     Linking.openURL(MANAGE_BILLING_URL).catch(() => Linking.openURL('https://zien.ai'));
+  };
+
+  const handleDownloadInvoice = async (invoice: SoloInvoice | null) => {
+    if (!invoice) return;
+    setIsDownloadingInvoice(true);
+    try {
+      const invoiceRef = invoice.id ? `INV-${invoice.id}` : 'INV-Statement';
+      const clientName = profile?.first_name 
+        ? `${profile.first_name} ${profile.last_name || ''}`.trim()
+        : 'Zien Agent';
+      const clientEmail = profile?.email || 'billing@zien.ai';
+
+      if (invoice.pdf && invoice.pdf.startsWith('http') && invoice.pdf.includes('.pdf')) {
+        const targetPath = `${FileSystem.cacheDirectory || FileSystem.documentDirectory}${invoiceRef}.pdf`;
+        const dl = await FileSystem.downloadAsync(invoice.pdf, targetPath);
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(dl.uri, {
+            mimeType: 'application/pdf',
+            dialogTitle: `Download ${invoiceRef}`,
+            UTI: 'com.adobe.pdf',
+          });
+        } else {
+          Alert.alert('Downloaded', `Receipt saved to: ${dl.uri}`);
+        }
+        return;
+      }
+
+      const receiptHtml = `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Receipt - ${invoiceRef}</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #0f172a; }
+        .receipt-card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; padding: 32px; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #f1f5f9; padding-bottom: 20px; }
+        .logo { font-size: 24px; font-weight: 900; color: #00a7b5; }
+        .status-badge { display: inline-block; background: #dcfce7; color: #15803d; font-weight: 800; font-size: 12px; padding: 4px 10px; border-radius: 9999px; }
+        .details-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 24px 0; }
+        .detail-item h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+        .detail-item p { margin: 0; font-size: 14px; font-weight: 700; color: #0f172a; }
+        .table { width: 100%; border-collapse: collapse; margin: 24px 0; }
+        .table th { text-align: left; font-size: 11px; text-transform: uppercase; color: #64748b; padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+        .table td { padding: 14px 0; font-size: 14px; border-bottom: 1px solid #f1f5f9; }
+        .total-box { margin-top: 16px; border-top: 2px solid #0f172a; padding-top: 16px; display: flex; justify-content: space-between; align-items: center; }
+        .total-label { font-size: 16px; font-weight: 800; }
+        .total-val { font-size: 26px; font-weight: 900; color: #00a7b5; }
+    </style>
+</head>
+<body>
+    <div class="receipt-card">
+        <div class="header">
+            <div>
+                <div class="logo">ZIEN</div>
+                <div style="font-size: 12px; color: #64748b;">Workspace Statement</div>
+            </div>
+            <div style="text-align: right;">
+                <div class="status-badge">PAID</div>
+                <div style="font-size: 12px; color: #64748b; margin-top: 4px;">Ref: ${invoiceRef}</div>
+            </div>
+        </div>
+        <div class="details-grid">
+            <div class="detail-item">
+                <h4>Billed To</h4>
+                <p>${clientName}</p>
+                <div style="font-size: 12px; color: #64748b;">${clientEmail}</div>
+            </div>
+            <div class="detail-item" style="text-align: right;">
+                <h4>Payment Date</h4>
+                <p>${invoice.date} ${invoice.time || ''}</p>
+                <div style="font-size: 12px; color: #64748b;">${invoice.method}</div>
+            </div>
+        </div>
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>Description</th>
+                    <th style="text-align: right;">Amount</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>${invoice.desc}</strong></td>
+                    <td style="text-align: right; font-weight: 700;">${invoice.amt}</td>
+                </tr>
+                <tr>
+                    <td style="color: #64748b;">Tax (0.00%)</td>
+                    <td style="text-align: right; color: #64748b;">$0.00</td>
+                </tr>
+            </tbody>
+        </table>
+        <div class="total-box">
+            <div class="total-label">Total Amount Paid</div>
+            <div class="total-val">${invoice.amt}</div>
+        </div>
+    </div>
+</body>
+</html>`;
+
+      const fileName = `Receipt-${invoiceRef}.html`;
+      const fileUri = `${FileSystem.cacheDirectory || FileSystem.documentDirectory}${fileName}`;
+      await FileSystem.writeAsStringAsync(fileUri, receiptHtml, { encoding: FileSystem.EncodingType.UTF8 });
+
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: 'text/html',
+          dialogTitle: `Download Receipt ${invoiceRef}`,
+          UTI: 'public.html',
+        });
+      } else {
+        Alert.alert('Downloaded', `Receipt saved to: ${fileUri}`);
+      }
+    } catch (err: any) {
+      Alert.alert('Download Error', err?.message || 'Failed to download receipt');
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
   };
 
   // Fetch billing and invoice details
@@ -771,20 +893,14 @@ export default function BillingUsageScreen() {
                   <Text style={styles.invoiceAmountLabel}>TOTAL AMOUNT</Text>
                   <Text style={styles.invoiceAmountValue}>{invoice.amt}</Text>
                 </View>
-                {invoice.pdf ? (
-                  <ExternalLink
-                    href={invoice.pdf}
-                    style={styles.invoiceDownloadBtn}
-                  >
-                    <MaterialCommunityIcons name="download" size={16} color="#FFFFFF" />
-                    <Text style={styles.invoiceDownloadBtnText}>Receipt</Text>
-                  </ExternalLink>
-                ) : (
-                  <View style={[styles.invoiceDownloadBtn, { backgroundColor: colors.cardBorder, opacity: 0.6 }]}>
-                    <MaterialCommunityIcons name="download-off" size={16} color={colors.textSecondary} />
-                    <Text style={[styles.invoiceDownloadBtnText, { color: colors.textSecondary }]}>Receipt</Text>
-                  </View>
-                )}
+                <TouchableOpacity
+                  style={styles.invoiceDownloadBtn}
+                  onPress={() => setSelectedInvoice(invoice)}
+                  activeOpacity={0.8}
+                >
+                  <MaterialCommunityIcons name="file-document-outline" size={15} color="#FFFFFF" />
+                  <Text style={styles.invoiceDownloadBtnText}>Receipt</Text>
+                </TouchableOpacity>
               </View>
             </Pressable>
           ))}
@@ -1168,8 +1284,10 @@ export default function BillingUsageScreen() {
                   <View style={styles.settlementBillRow}>
                     <View>
                       <Text style={styles.settlementLabel}>BILL TO</Text>
-                      <Text style={styles.settlementValue}>John Olakoya</Text>
-                      <Text style={styles.settlementSubValue}>Zien Agent Premium</Text>
+                      <Text style={styles.settlementValue}>
+                        {profile?.first_name ? `${profile.first_name} ${profile.last_name || ''}`.trim() : 'Zien Agent'}
+                      </Text>
+                      <Text style={styles.settlementSubValue}>{profile?.email || 'Zien Agent Premium'}</Text>
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={styles.settlementLabel}>ISSUE DATE</Text>
@@ -1195,16 +1313,21 @@ export default function BillingUsageScreen() {
                   </View>
                 </View>
                 <View style={styles.settlementModalFooter}>
-                  <ExternalLink
-                    href={selectedInvoice.pdf}
+                  <TouchableOpacity
                     style={styles.settlementDownloadBtn}
-                    onPress={() => {
-                      closeSettlementModal();
-                    }}
+                    onPress={() => handleDownloadInvoice(selectedInvoice)}
+                    disabled={isDownloadingInvoice}
+                    activeOpacity={0.85}
                   >
-                    <Text style={styles.settlementDownloadBtnText}>Download Receipt</Text>
-                    <MaterialCommunityIcons name="download" size={16} color="#FFFFFF" />
-                  </ExternalLink>
+                    {isDownloadingInvoice ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <>
+                        <Text style={styles.settlementDownloadBtnText}>Download Receipt</Text>
+                        <MaterialCommunityIcons name="download" size={16} color="#FFFFFF" />
+                      </>
+                    )}
+                  </TouchableOpacity>
                   <Pressable style={styles.settlementCloseBtn} onPress={closeSettlementModal}>
                     <Text style={styles.settlementCloseBtnText}>Close</Text>
                   </Pressable>

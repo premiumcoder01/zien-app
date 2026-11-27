@@ -1,6 +1,8 @@
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { AiContentItem, deleteAiContent, generateVirtualStaging, getAiContentList, saveAiContent } from '@/services/aiContentService';
+import { PremiumFeatureGate } from '@/components/ui/PremiumFeatureGate';
+import { useAddons } from '@/hooks/useAddons';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
@@ -170,6 +172,7 @@ export default function VirtualStagingScreen() {
     const insets = useSafeAreaInsets();
     const router = useRouter();
     const { accessToken } = useAuth();
+    const { hasVirtualStaging, isLoading: isAddonLoading } = useAddons();
     const { id, prefill, content, roomType, style, originalImage } = useLocalSearchParams<{
         id?: string;
         prefill?: string;
@@ -261,7 +264,8 @@ export default function VirtualStagingScreen() {
         else if (item.metadata?.prompt) setDescription(item.metadata.prompt);
         else if (item.metadata?.input_details) setDescription(item.metadata.input_details);
         if (item.metadata?.style) {
-            const found = activeStyles.find(s => s.name.toLowerCase() === item.metadata.style.toLowerCase());
+            const styleName = item.metadata.style;
+            const found = activeStyles.find(s => s.name.toLowerCase() === styleName.toLowerCase());
             if (found) setSelectedStyleId(found.id);
         }
         setViewMode('studio');
@@ -428,6 +432,28 @@ export default function VirtualStagingScreen() {
             setViewMode('studio');
         }
     };
+
+    if (isAddonLoading) {
+        return (
+            <LinearGradient colors={colors.backgroundGradient as any} style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+                <ActivityIndicator size="large" color="#00A896" />
+            </LinearGradient>
+        );
+    }
+
+    if (!hasVirtualStaging) {
+        return (
+            <View style={styles.container}>
+                <LinearGradient colors={colors.backgroundGradient as any} style={[styles.background, { paddingTop: insets.top }]}>
+                    <Pressable onPress={() => router.back()} style={styles.backBtn}>
+                        <MaterialCommunityIcons name="arrow-left" size={16} color={colors.textPrimary} />
+                        <Text style={styles.backBtnText}>Back</Text>
+                    </Pressable>
+                    <PremiumFeatureGate featureName="AI Virtual Staging" addonSlug="ai-virtual-staging" />
+                </LinearGradient>
+            </View>
+        );
+    }
 
     if (viewMode === 'loading') {
         return (
@@ -898,7 +924,7 @@ export default function VirtualStagingScreen() {
                                                 <View style={styles.savedImageWrap}>
                                                     <Image source={{ uri: imageUrl }} style={styles.savedImage} />
                                                     <View style={styles.savedOverlayBadge}>
-                                                        <MaterialCommunityIcons name="sparkles" size={12} color="#00A7B5" />
+                                                        <MaterialCommunityIcons name="star-four-points" size={12} color="#00A7B5" />
                                                         <Text style={styles.savedOverlayText}>{title}</Text>
                                                     </View>
                                                 </View>

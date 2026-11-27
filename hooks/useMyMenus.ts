@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
+import { isAgencyRole } from '@/services/authService';
 import { getMyMenus } from '@/services/dashboardService';
 import type { NavMenuItem } from '@/components/main/NavDrawer';
 import type { Href } from 'expo-router';
 import { Platform } from 'react-native';
 
-// Static client menu items fallback
-const STATIC_MENU_ITEMS: NavMenuItem[] = [
+// Static client menu items fallback for Solo agents
+export const STATIC_MENU_ITEMS: NavMenuItem[] = [
   { label: 'Dashboard', icon: 'view-grid-outline', route: '/(main)/dashboard' as Href },
   { label: 'Property Intelligence', icon: 'domain', route: '/(main)/property-intelligence' as Href },
   { label: 'Inbox', icon: 'inbox-outline', route: '/(main)/inbox' as Href },
@@ -22,12 +23,30 @@ const STATIC_MENU_ITEMS: NavMenuItem[] = [
   { label: 'Billing & Usage', icon: 'credit-card-outline', route: '/(main)/billing-usage' as Href }
 ];
 
+// Agency menu items fallback for Agency accounts
+export const AGENCY_MENU_ITEMS: NavMenuItem[] = [
+  { label: 'Agency Dashboard', icon: 'view-dashboard-outline', route: '/(main)/agency' as Href },
+  { label: 'Team Management', icon: 'account-group-outline', route: '/(main)/agency/team-management' as Href },
+  { label: 'Access Control', icon: 'lock-outline', route: '/(main)/agency/access-control' as Href },
+  { label: 'Activity Logs', icon: 'clipboard-list-outline', route: '/(main)/agency/activity-logs' as Href },
+  { label: 'Billing & Plan', icon: 'credit-card-outline', route: '/(main)/agency/billing-plan' as Href },
+  { label: 'Agency Support', icon: 'help-circle-outline', route: '/(main)/agency/support' as Href },
+  { label: 'Agency Settings', icon: 'cog-outline', route: '/(main)/agency/settings' as Href },
+];
+
 const mapApiIconToMci = (apiIcon: string, name?: string): string => {
   const iconLower = apiIcon ? apiIcon.toLowerCase() : '';
   const nameLower = name ? name.toLowerCase() : '';
 
   // Match by name first for design consistency
+  if (nameLower.includes('agency dashboard')) return 'view-dashboard-outline';
   if (nameLower.includes('dashboard')) return 'view-grid-outline';
+  if (nameLower.includes('team management') || nameLower.includes('users') || nameLower.includes('roster')) return 'account-group-outline';
+  if (nameLower.includes('access control') || nameLower.includes('roles') || nameLower.includes('permission')) return 'lock-outline';
+  if (nameLower.includes('activity logs') || nameLower.includes('audit')) return 'clipboard-list-outline';
+  if (nameLower.includes('billing & plan') || nameLower.includes('billing-plan')) return 'credit-card-outline';
+  if (nameLower.includes('agency support')) return 'help-circle-outline';
+  if (nameLower.includes('agency settings')) return 'cog-outline';
   if (nameLower.includes('property intelligence') || nameLower.includes('property-intelligence')) return 'domain';
   if (nameLower.includes('inbox')) return 'inbox-outline';
   if (nameLower.includes('calendar')) return 'calendar-blank-outline';
@@ -38,7 +57,8 @@ const mapApiIconToMci = (apiIcon: string, name?: string): string => {
   if (nameLower.includes('ai sweep') || nameLower.includes('ai-content')) return 'brain';
   if (nameLower.includes('lead capture') || nameLower.includes('leads capture') || nameLower.includes('landing-pages')) return 'form-select';
   if (nameLower.includes('zien card') || nameLower.includes('digital-card')) return 'card-account-details-outline';
-  if (nameLower.includes('zien guardian') || nameLower.includes('safety') || nameLower.includes('guardian-ai')) return 'target';
+  if (nameLower.includes('safety logs') || nameLower.includes('safety-logs') || nameLower.includes('logs & reports')) return 'file-document-outline';
+  if (nameLower.includes('zien guardian') || nameLower.includes('safety') || nameLower.includes('guardian-ai')) return 'shield-check-outline';
   if (nameLower.includes('billing') || nameLower.includes('subscription')) return 'credit-card-outline';
 
   // Fallback map based on typical Lucide icon names to MaterialCommunityIcons names
@@ -63,6 +83,29 @@ const mapApiRouteToAppRoute = (apiPath: string): string => {
   const cleanPath = apiPath ? apiPath.replace(/^\/+|\/+$/g, '') : '';
   
   switch (cleanPath) {
+    case 'agency':
+    case 'agency/dashboard':
+      return '/(main)/agency';
+    case 'agency/users':
+    case 'agency/team-management':
+    case 'teams/users':
+      return '/(main)/agency/team-management';
+    case 'agency/access-control':
+    case 'teams/access-control':
+      return '/(main)/agency/access-control';
+    case 'agency/activity-logs':
+    case 'teams/activity-logs':
+      return '/(main)/agency/activity-logs';
+    case 'agency/billing-plan':
+    case 'teams/billing-plan':
+    case 'agency/billing':
+      return '/(main)/agency/billing-plan';
+    case 'agency/support':
+    case 'teams/support':
+      return '/(main)/agency/support';
+    case 'agency/settings':
+    case 'teams/settings':
+      return '/(main)/agency/settings';
     case 'dashboard':
       return '/(main)/dashboard';
     case 'property-intelligence':
@@ -91,6 +134,10 @@ const mapApiRouteToAppRoute = (apiPath: string): string => {
     case 'safety':
     case 'guardian-ai':
       return '/(main)/guardian-ai';
+    case 'safety/logs':
+    case 'safety-logs':
+    case 'safety/logs-reports':
+      return '/(main)/guardian-ai?tab=logs';
     case 'subscription':
     case 'billing-usage':
       return '/(main)/billing-usage';
@@ -100,10 +147,11 @@ const mapApiRouteToAppRoute = (apiPath: string): string => {
 };
 
 export function useMyMenus() {
-  const { accessToken } = useAuth();
+  const { accessToken, userRole, isAgency: authIsAgency } = useAuth();
+  const isAgency = authIsAgency || isAgencyRole(userRole);
 
   const query = useQuery<NavMenuItem[], Error>({
-    queryKey: ['myMenus', accessToken],
+    queryKey: ['myMenus', accessToken, isAgency],
     queryFn: async () => {
       if (!accessToken) return [];
       const rawMenus = await getMyMenus(accessToken);
@@ -126,8 +174,9 @@ export function useMyMenus() {
   });
 
   // Fallback to static menu items if query is in error state or returns empty/null/undefined when not loading
+  const fallbackItems = isAgency ? AGENCY_MENU_ITEMS : STATIC_MENU_ITEMS;
   const data = query.isError || (!query.isLoading && (!query.data || query.data.length === 0))
-    ? STATIC_MENU_ITEMS
+    ? fallbackItems
     : (query.data || undefined);
 
   return {

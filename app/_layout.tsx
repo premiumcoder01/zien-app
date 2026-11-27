@@ -17,15 +17,14 @@ import { Platform } from 'react-native';
 
 const queryClient = new QueryClient();
 
-// Keep the splash screen visible while we fetch resources
-SplashScreen.preventAutoHideAsync();
-
 export const unstable_settings = {
-  anchor: '(main)',
+  initialRouteName: 'index',
 };
 
 export default function RootLayout() {
-  useReactQueryDevTools(queryClient);
+  if (__DEV__) {
+    useReactQueryDevTools(queryClient);
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -42,16 +41,13 @@ export default function RootLayout() {
   );
 }
 
-
 function InnerLayout() {
   const { theme } = useAppTheme();
   const { isLoading: isAuthLoading } = useAuth();
 
-
   useEffect(() => {
-    if (!isAuthLoading) {
-      SplashScreen.hideAsync();
-    }
+    // Explicitly hide splash screen when ready
+    SplashScreen.hideAsync().catch(() => {});
   }, [isAuthLoading]);
 
   useEffect(() => {
@@ -63,13 +59,10 @@ function InnerLayout() {
     }
   }, []);
 
-  if (isAuthLoading) {
-    return null; // Keep splash screen visible
-  }
-
   return (
     <ThemeProvider value={theme === 'dark' ? DarkTheme : DefaultTheme}>
       <Stack screenOptions={{ headerShown: false, animation: "fade" }} >
+        <Stack.Screen name="index" />
         <Stack.Screen name="(auth)/login" />
         <Stack.Screen name="(auth)/forgot-password" />
         <Stack.Screen name="(auth)/register" />

@@ -35,15 +35,8 @@ import {
 
 const { width } = Dimensions.get('window');
 
-export const AGENCY_MENU_ITEMS = [
-    { label: 'Agency Dashboard', icon: 'view-dashboard-outline', route: '/(main)/agency' as Href },
-    { label: 'Team Management', icon: 'account-group-outline', route: '/(main)/agency/team-management' as Href },
-    { label: 'Access Control', icon: 'lock-outline', route: '/(main)/agency/access-control' as Href },
-    { label: 'Activity Logs', icon: 'clipboard-list-outline', route: '/(main)/agency/activity-logs' as Href },
-    { label: 'Billing & Plan', icon: 'credit-card-outline', route: '/(main)/agency/billing-plan' as Href },
-    { label: 'Agency Support', icon: 'help-circle-outline', route: '/(main)/agency/support' as Href },
-    { label: 'Agency Settings', icon: 'cog-outline', route: '/(main)/agency/settings' as Href },
-];
+import { AGENCY_MENU_ITEMS } from '@/hooks/useMyMenus';
+export { AGENCY_MENU_ITEMS };
 
 export const AgencyLogo = () => (
     <View style={styles.logoBlock}>
@@ -212,7 +205,7 @@ export default function AgencyDashboard() {
                 customLogo={<AgencyLogo />}
                 customBackground={AGENCY_BG}
                 customHeaderBackground={colors.cardBackground}
-                backToMainRoute="/(main)/dashboard"
+                backToMainRoute="/(main)/agency"
                 isAgency={true}
             >
                 <View style={styles.loadingContainer}>
@@ -230,7 +223,7 @@ export default function AgencyDashboard() {
                 customLogo={<AgencyLogo />}
                 customBackground={AGENCY_BG}
                 customHeaderBackground={colors.cardBackground}
-                backToMainRoute="/(main)/dashboard"
+                backToMainRoute="/(main)/agency"
                 isAgency={true}
             >
                 <View style={styles.errorContainer}>
@@ -273,7 +266,7 @@ export default function AgencyDashboard() {
             customLogo={<AgencyLogo />}
             customBackground={AGENCY_BG}
             customHeaderBackground={colors.cardBackground}
-            backToMainRoute="/(main)/dashboard"
+            backToMainRoute="/(main)/agency"
             isAgency={true}
         >
             <ScrollView

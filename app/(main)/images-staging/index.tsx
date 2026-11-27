@@ -4,6 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import {
+  ActivityIndicator,
   Dimensions,
   Pressable,
   ScrollView,
@@ -12,6 +13,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { PremiumFeatureGate } from '@/components/ui/PremiumFeatureGate';
+import { useAddons } from '@/hooks/useAddons';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_GAP = 12;
@@ -103,8 +106,45 @@ const VISUAL_LIBRARY_ASSETS = [
 export default function ImagesStagingScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { hasVirtualStaging, isLoading: isAddonLoading } = useAddons();
 
   const totalAssets = useMemo(() => VISUAL_LIBRARY_ASSETS.length, []);
+
+  if (isAddonLoading) {
+    return (
+      <View style={[styles.background, { alignItems: 'center', justifyContent: 'center' }]}>
+        <ActivityIndicator size="large" color="#00A896" />
+      </View>
+    );
+  }
+
+  if (!hasVirtualStaging) {
+    return (
+      <LinearGradient
+        colors={['#CAD8E4', '#D7E9F2', '#F3E1D7']}
+        start={{ x: 0.1, y: 0 }}
+        end={{ x: 0.9, y: 1 }}
+        style={[styles.background, { paddingTop: insets.top }]}>
+        {/* Header */}
+        <View style={styles.header}>
+          <Pressable style={styles.backBtn} onPress={() => router.back()} hitSlop={12}>
+            <MaterialCommunityIcons name="arrow-left" size={22} color="#0B2D3E" />
+          </Pressable>
+          <View style={styles.headerCenter}>
+            <Text style={styles.title}>Visual Intelligence Studio</Text>
+            <Text style={styles.subtitle}>
+              High-fidelity creative engines and architectural visualization suite.
+            </Text>
+          </View>
+        </View>
+
+        <PremiumFeatureGate
+          featureName="AI Virtual Staging"
+          addonSlug="ai-virtual-staging"
+        />
+      </LinearGradient>
+    );
+  }
 
   return (
     <LinearGradient

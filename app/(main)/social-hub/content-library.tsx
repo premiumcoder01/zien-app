@@ -1,7 +1,7 @@
 import { PageHeader } from '@/components/ui/PageHeader';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
-import { getSocialPosts, deleteSocialPost, SocialPost } from '@/services/socialService';
+import { getSocialPosts, deleteSocialPost, SocialPost, getBatchSocialPostMetrics } from '@/services/socialService';
 import { getAllPropertyImages, getProperties } from '@/services/propertyService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -17,6 +17,7 @@ import {
   Platform,
   Pressable,
   Image as RNImage,
+  RefreshControl,
   ScrollView,
   Share,
   Text,
@@ -160,7 +161,7 @@ function getSocialPostImage(item: SocialPost | null, propertiesList: any[] = [])
       } catch (_) {}
     }
     if (Array.isArray(mediaArr) && mediaArr.length > 0) {
-      for (const m of mediaArr) {
+      for (const m of (mediaArr as any[])) {
         if (typeof m === 'string' && (m.startsWith('http://') || m.startsWith('https://') || m.startsWith('file://'))) {
           return m;
         }
@@ -260,6 +261,138 @@ export interface PostMetricsSummary {
   platforms: PostPlatformMetrics[];
 }
 
+function parseJsonDeep(val: any): any {
+  if (!val) return null;
+  if (typeof val === 'object') return val;
+  if (typeof val === 'string') {
+    let curr = val.trim();
+    for (let i = 0; i < 3; i++) {
+      if ((curr.startsWith('{') && curr.endsWith('}')) || (curr.startsWith('[') && curr.endsWith(']'))) {
+        try {
+          const parsed = JSON.parse(curr);
+          if (typeof parsed === 'object') return parsed;
+          if (typeof parsed === 'string') {
+            curr = parsed.trim();
+          } else {
+            return null;
+          }
+        } catch {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+function toNumberSafe(val: any): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'boolean') return null;
+  if (typeof val === 'number') {
+    return isNaN(val) ? null : val;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim().replace(/,/g, '');
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return isNaN(n) ? null : n;
+  }
+  return null;
+}
+
+function isLikelyLikeKey(key: string): boolean {
+  const k = key.toLowerCase();
+  if (
+    k === 'likes' || k === 'like_count' || k === 'likes_count' || k === 'likecount' ||
+    k === 'likescount' || k === 'like' || k === 'total_likes' || k === 'digg_count' ||
+    k === 'diggcount' || k === 'diggs' || k === 'reactions' || k === 'reaction_count' ||
+    k === 'favorites' || k === 'favorite_count' || k === 'hearts' || k === 'heart_count'
+  ) {
+    return true;
+  }
+  if (
+    (k.includes('like') || k.includes('digg') || k.includes('heart') || k.includes('reaction') || k.includes('favorite')) &&
+    !k.includes('status') && !k.includes('is_') && !k.includes('has_') && !k.includes('can_') &&
+    !k.includes('user_') && !k.includes('dislike') && !k.includes('unlike')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyCommentKey(key: string): boolean {
+  const k = key.toLowerCase();
+  if (
+    k === 'comments' || k === 'comment_count' || k === 'comments_count' || k === 'commentcount' ||
+    k === 'commentscount' || k === 'comment' || k === 'total_comments' || k === 'replies' ||
+    k === 'reply_count' || k === 'replies_count'
+  ) {
+    return true;
+  }
+  if (
+    (k.includes('comment') || k.includes('reply') || k.includes('replies')) &&
+    !k.includes('status') && !k.includes('is_') && !k.includes('has_') && !k.includes('can_') &&
+    !k.includes('user_')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyViewKey(key: string): boolean {
+  const k = key.toLowerCase();
+  if (
+    k === 'views' || k === 'view_count' || k === 'views_count' || k === 'viewcount' ||
+    k === 'viewscount' || k === 'view' || k === 'total_views' || k === 'play_count' ||
+    k === 'playcount' || k === 'plays' || k === 'video_views' || k === 'video_view_count' ||
+    k === 'impressions' || k === 'impression_count' || k === 'reach' || k === 'reach_count' ||
+    k === 'watch_count' || k === 'watches'
+  ) {
+    return true;
+  }
+  if (
+    (k.includes('view') || k.includes('play') || k.includes('impression') || k.includes('reach') || k.includes('watch')) &&
+    !k.includes('status') && !k.includes('is_') && !k.includes('has_') && !k.includes('can_') &&
+    !k.includes('user_') && !k.includes('overview') && !k.includes('preview')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function scanObjectForMetric(raw: any, matcher: (key: string) => boolean, maxDepth: number = 4): number {
+  if (maxDepth <= 0 || !raw) return 0;
+
+  const obj = parseJsonDeep(raw);
+  if (!obj || typeof obj !== 'object') return 0;
+
+  // 1. Direct key match with priority
+  for (const k of Object.keys(obj)) {
+    if (matcher(k)) {
+      const num = toNumberSafe(obj[k]);
+      if (num !== null && num > 0) {
+        return num;
+      }
+    }
+  }
+
+  // 2. Nested objects / arrays search
+  for (const k of Object.keys(obj)) {
+    if (k === 'property' || k === 'user' || k === 'client' || k === 'lead' || k === 'media') continue;
+    const val = obj[k];
+    if (val && (typeof val === 'object' || typeof val === 'string')) {
+      const nested = scanObjectForMetric(val, matcher, maxDepth - 1);
+      if (nested > 0) {
+        return nested;
+      }
+    }
+  }
+
+  return 0;
+}
+
 export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
   if (!post) {
     return { likes: 0, comments: 0, views: 0, platforms: [] };
@@ -270,52 +403,19 @@ export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
   let totalViews = 0;
   const platformList: PostPlatformMetrics[] = [];
 
-  // 1. Direct post properties
-  const directLikes = Number(post.likes ?? post.likes_count ?? post.like_count ?? post.metrics?.likes ?? 0);
-  const directComments = Number(post.comments ?? post.comments_count ?? post.comment_count ?? post.metrics?.comments ?? 0);
-  const directViews = Number(post.views ?? post.views_count ?? post.view_count ?? post.impressions ?? post.reach ?? post.metrics?.views ?? 0);
-
-  // 2. Check post_platforms array
+  // 1. Scan post_platforms array
   if (Array.isArray(post.post_platforms) && post.post_platforms.length > 0) {
     post.post_platforms.forEach((pp: any) => {
       const platName = (
         pp.account?.platform ||
         pp.platform ||
         pp.platform_name ||
-        'FACEBOOK'
+        'TIKTOK'
       ).toUpperCase();
 
-      const pLikes = Number(
-        pp.likes ??
-        pp.likes_count ??
-        pp.like_count ??
-        pp.metrics?.likes ??
-        pp.insights?.likes ??
-        pp.data?.likes ??
-        0
-      );
-
-      const pComments = Number(
-        pp.comments ??
-        pp.comments_count ??
-        pp.comment_count ??
-        pp.metrics?.comments ??
-        pp.insights?.comments ??
-        pp.data?.comments ??
-        0
-      );
-
-      const pViews = Number(
-        pp.views ??
-        pp.views_count ??
-        pp.view_count ??
-        pp.impressions ??
-        pp.reach ??
-        pp.metrics?.views ??
-        pp.insights?.views ??
-        pp.data?.views ??
-        0
-      );
+      const pLikes = scanObjectForMetric(pp, isLikelyLikeKey);
+      const pComments = scanObjectForMetric(pp, isLikelyCommentKey);
+      const pViews = scanObjectForMetric(pp, isLikelyViewKey);
 
       platformList.push({
         platform: platName,
@@ -330,14 +430,24 @@ export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
     });
   }
 
-  // If total from platform array is 0 but direct properties exist
+  // 2. Direct post properties fallback or supplement
+  const directLikes = scanObjectForMetric(post, isLikelyLikeKey);
+  const directComments = scanObjectForMetric(post, isLikelyCommentKey);
+  const directViews = scanObjectForMetric(post, isLikelyViewKey);
+
   if (totalLikes === 0 && directLikes > 0) totalLikes = directLikes;
   if (totalComments === 0 && directComments > 0) totalComments = directComments;
   if (totalViews === 0 && directViews > 0) totalViews = directViews;
 
-  // Fallback platform if list is empty
-  if (platformList.length === 0) {
-    const rawPlat = (post.platform || 'FACEBOOK').toUpperCase();
+  // If platform list had 0 for individual platforms but direct had values, sync them back
+  if (platformList.length > 0) {
+    platformList.forEach(p => {
+      if (p.likes === 0 && totalLikes > 0) p.likes = totalLikes;
+      if (p.comments === 0 && totalComments > 0) p.comments = totalComments;
+      if (p.views === 0 && totalViews > 0) p.views = totalViews;
+    });
+  } else {
+    const rawPlat = (post.platform || 'DIRECT').toUpperCase();
     platformList.push({
       platform: rawPlat,
       likes: totalLikes,
@@ -354,14 +464,64 @@ export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
   };
 }
 
+export function resolveMetrics(post: SocialPost, metricsData?: any): PostMetricsSummary {
+  const fallback = extractPostMetrics(post);
+
+  if (!metricsData) {
+    return fallback;
+  }
+
+  // Direct numbers from /solo/social/posts/{id}/metrics (likes, comments, reach/views)
+  const likes = Number(metricsData.likes ?? fallback.likes ?? 0);
+  const comments = Number(metricsData.comments ?? fallback.comments ?? 0);
+  const views = Number(
+    metricsData.views ??
+    metricsData.reach ??
+    metricsData.impressions ??
+    metricsData.shares ??
+    fallback.views ??
+    0
+  );
+
+  // Platform breakdown if present
+  let platformList: PostPlatformMetrics[] = fallback.platforms;
+  if (metricsData.platformBreakdown && typeof metricsData.platformBreakdown === 'object') {
+    const pb = metricsData.platformBreakdown;
+    const pbKeys = Object.keys(pb);
+    if (pbKeys.length > 0) {
+      platformList = pbKeys.map(platKey => {
+        const platData = pb[platKey] || {};
+        return {
+          platform: platKey.toUpperCase(),
+          likes: Number(platData.likes ?? platData.like_count ?? platData.digg_count ?? likes),
+          comments: Number(platData.comments ?? platData.comment_count ?? comments),
+          views: Number(platData.views ?? platData.view_count ?? platData.play_count ?? platData.reach ?? views),
+        };
+      });
+    }
+  }
+
+  return {
+    likes,
+    comments,
+    views,
+    platforms: platformList,
+  };
+}
+
 // ─── View Library Asset Modal (Web-Matching Preview Modal) ───────────
 function ViewPostModal({
-  visible, item, onClose, propertiesList = [],
+  visible,
+  item,
+  onClose,
+  propertiesList = [],
+  metricsData,
 }: {
   visible: boolean;
   item: SocialPost | null;
   onClose: () => void;
   propertiesList?: any[];
+  metricsData?: any;
 }) {
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
@@ -371,7 +531,7 @@ function ViewPostModal({
   const [platformVal, setPlatformVal] = useState('Multi');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
 
-  const metrics = useMemo(() => extractPostMetrics(item), [item]);
+  const metrics = useMemo(() => resolveMetrics(item as any, metricsData), [item, metricsData]);
   const status = useMemo(() => item ? getStatusInfo(item) : null, [item]);
 
   useEffect(() => {
@@ -597,12 +757,14 @@ function ContentCardItem({
   onDelete,
   onEdit,
   propertiesList = [],
+  metricsData,
 }: {
   item: SocialPost;
   index: number;
   onDelete: (id: number) => void;
   onEdit: (item: SocialPost) => void;
   propertiesList?: any[];
+  metricsData?: any;
 }) {
   const { colors } = useAppTheme();
   const tag = getPostTag(item);
@@ -612,7 +774,7 @@ function ContentCardItem({
   const fullCaption = item.caption || '';
   const dateStr = formatCardDate(item.scheduled_at || item.created_at);
   const mediaCount = item.media?.length || 0;
-  const metrics = extractPostMetrics(item);
+  const metrics = resolveMetrics(item, metricsData);
   const platforms = getPostPlatforms(item);
 
   return (
@@ -648,20 +810,38 @@ function ContentCardItem({
           </Text>
         </View>
 
-        {/* Platform Icons Badge - top right matching Web UI */}
+        {/* Top right badges: Platform Icons + Tag (CUSTOM/PROPERTY) matching Web UI */}
         <View style={{
           position: 'absolute', top: 12, right: 12,
           flexDirection: 'row', alignItems: 'center', gap: 6,
-          backgroundColor: 'rgba(11, 35, 65, 0.75)',
-          paddingVertical: 5, paddingHorizontal: 8,
-          borderRadius: 8,
-          borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.2)',
-          shadowColor: '#000', shadowOpacity: 0.2, shadowOffset: { width: 0, height: 2 }, shadowRadius: 4,
-          elevation: 2,
         }}>
-          {platforms.map((p, pIdx) => (
-            <MaterialCommunityIcons key={`${p.id}-${pIdx}`} name={p.icon as any} size={13} color="#FFFFFF" />
-          ))}
+          {platforms.length > 0 && (
+            <View style={{
+              flexDirection: 'row', alignItems: 'center', gap: 5,
+              backgroundColor: 'rgba(11, 35, 65, 0.75)',
+              paddingVertical: 4.5, paddingHorizontal: 7,
+              borderRadius: 8,
+              borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.2)',
+              shadowColor: '#000', shadowOpacity: 0.2, shadowOffset: { width: 0, height: 2 }, shadowRadius: 4,
+              elevation: 2,
+            }}>
+              {platforms.map((p, pIdx) => (
+                <MaterialCommunityIcons key={`${p.id}-${pIdx}`} name={p.icon as any} size={12} color="#FFFFFF" />
+              ))}
+            </View>
+          )}
+
+          <View style={{
+            backgroundColor: '#0a2341',
+            paddingVertical: 4, paddingHorizontal: 9,
+            borderRadius: 8,
+            shadowColor: '#000', shadowOpacity: 0.15, shadowOffset: { width: 0, height: 2 }, shadowRadius: 4,
+            elevation: 2,
+          }}>
+            <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#FFFFFF', letterSpacing: 0.6 }}>
+              {tag.label}
+            </Text>
+          </View>
         </View>
 
         {/* Media count badge */}
@@ -840,7 +1020,7 @@ function DeleteConfirmationModal({
 const DROPDOWN_OPTIONS = {
   type: [
     { id: 'all', label: 'Type: All' },
-    { id: 'property', label: 'Type: Property' },
+    { id: 'custom', label: 'Type: Custom' },
   ],
   status: [
     { id: 'all', label: 'Status: All' },
@@ -860,7 +1040,7 @@ export default function ContentLibraryScreen() {
   const { accessToken } = useAuth();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const [activeType, setActiveType] = useState<'all' | 'property'>('all');
+  const [activeType, setActiveType] = useState<'all' | 'custom'>('all');
   const [activeStatus, setActiveStatus] = useState<'all' | 'draft' | 'scheduled' | 'published'>('all');
   const [activeSort, setActiveSort] = useState<'newest' | 'oldest'>('newest');
   const [activeDropdown, setActiveDropdown] = useState<'type' | 'status' | 'date' | null>(null);
@@ -870,13 +1050,34 @@ export default function ContentLibraryScreen() {
   const [editingItem, setEditingItem] = useState<SocialPost | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: contentList = [], isLoading } = useQuery({
+  const { data: contentList = [], isLoading, refetch } = useQuery({
     queryKey: ['social-posts'],
     queryFn: () => getSocialPosts(accessToken || ''),
     enabled: !!accessToken,
     refetchOnMount: 'always',
     staleTime: 5_000,
   });
+
+  const postIds = useMemo(() => {
+    return Array.isArray(contentList) ? contentList.map(p => p.id).filter(Boolean) : [];
+  }, [contentList]);
+
+  const { data: metricsMap = {}, refetch: refetchMetrics } = useQuery({
+    queryKey: ['social-posts-metrics', postIds],
+    queryFn: () => getBatchSocialPostMetrics(accessToken || '', postIds),
+    enabled: !!accessToken && postIds.length > 0,
+    staleTime: 10_000,
+  });
+
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await Promise.all([refetch(), refetchMetrics()]);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const { data: propertiesData } = useQuery({
     queryKey: ['properties'],
@@ -890,8 +1091,14 @@ export default function ContentLibraryScreen() {
     let list = [...contentList];
 
     // Filter by Type
-    if (activeType === 'property') {
-      list = list.filter(c => isPropertyPost(c, propertiesList));
+    if (activeType === 'custom') {
+      list = list.filter(c => {
+        const postType = (c as any).type || (c as any).post_type;
+        if (postType) return String(postType).toLowerCase() === 'custom';
+        const tag = getPostTag(c);
+        if (tag.label === 'CUSTOM') return true;
+        return !c.property_id;
+      });
     }
 
     // Filter by Status
@@ -963,6 +1170,7 @@ export default function ContentLibraryScreen() {
           item={editingItem}
           onClose={handleEditClose}
           propertiesList={propertiesList}
+          metricsData={editingItem ? metricsMap[editingItem.id] : undefined}
         />
 
         {/* Filter Dropdowns Bar */}
@@ -1029,6 +1237,14 @@ export default function ContentLibraryScreen() {
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: insets.bottom + 100 }}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.accentTeal}
+              colors={[colors.accentTeal]}
+            />
+          }
         >
           {isLoading ? (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 120 }}>
@@ -1077,6 +1293,7 @@ export default function ContentLibraryScreen() {
                   onDelete={(id) => setItemToDelete(id)}
                   onEdit={handleEdit}
                   propertiesList={propertiesList}
+                  metricsData={metricsMap[item.id]}
                 />
               ))}
             </View>

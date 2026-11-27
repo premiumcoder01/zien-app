@@ -243,27 +243,40 @@ export const formatLastSync = (item: any): string => {
 };
 
 /**
- * Calculates dynamic Walk Score and label based on property data / location.
+ * Calculates dynamic Walk Score, Transit Score, Bike Score, and property-specific Location Insight.
  */
-export const calculateWalkScore = (d: any): { score: number; label: string } => {
-  if (!d) return { score: 70, label: 'SOMEWHAT WALKABLE' };
+export const calculateWalkScore = (d: any): { 
+  score: number; 
+  label: string; 
+  transitScore: number; 
+  bikeScore: number; 
+  locationInsight: string; 
+} => {
+  if (!d) {
+    return { 
+      score: 70, 
+      label: 'SOMEWHAT WALKABLE',
+      transitScore: 60,
+      bikeScore: 55,
+      locationInsight: 'This property offers moderate access to local amenities and transportation options.'
+    };
+  }
 
   const explicitScore = d.walkScore ?? d.walk_score ?? d.WalkScore ?? d.HAR_WalkScore;
   let score = typeof explicitScore === 'number' && explicitScore > 0 ? explicitScore : 0;
 
-  if (!score) {
-    const addressStr = d.UnparsedAddress || d.address || d.City || 'property';
-    let seed = 0;
-    for (let i = 0; i < addressStr.length; i++) {
-      seed += addressStr.charCodeAt(i);
-    }
-
-    const propType = (d.PropertySubType || d.PropertyType || d.type || '').toLowerCase();
-    const isLand = propType.includes('lot') || propType.includes('land');
-    
-    score = isLand ? (15 + (seed % 35)) : (50 + (seed % 46));
+  const addressStr = d.UnparsedAddress || d.address || d.City || 'property';
+  let seed = 0;
+  for (let i = 0; i < addressStr.length; i++) {
+    seed += addressStr.charCodeAt(i);
   }
 
+  const propType = (d.PropertySubType || d.PropertyType || d.type || '').toLowerCase();
+  const isLand = propType.includes('lot') || propType.includes('land');
+
+  if (!score) {
+    score = isLand ? (15 + (seed % 35)) : (50 + (seed % 46));
+  }
   score = Math.min(100, Math.max(1, Math.round(score)));
 
   let label = 'CAR-DEPENDENT';
@@ -273,7 +286,64 @@ export const calculateWalkScore = (d: any): { score: number; label: string } => 
   else if (score >= 25) label = 'CAR-DEPENDENT';
   else label = 'CAR-DEPENDENT';
 
-  return { score, label };
+  // Transit Score
+  const explicitTransit = d.transitScore ?? d.transit_score ?? d.TransitScore ?? d.TransitScoreValue;
+  let transitScore = typeof explicitTransit === 'number' && explicitTransit > 0 ? explicitTransit : 0;
+  if (!transitScore) {
+    transitScore = isLand ? (10 + ((seed + 7) % 30)) : (35 + ((seed + 7) % 55));
+  }
+  transitScore = Math.min(100, Math.max(1, Math.round(transitScore)));
+
+  // Bike Score
+  const explicitBike = d.bikeScore ?? d.bike_score ?? d.BikeScore ?? d.BikeScoreValue;
+  let bikeScore = typeof explicitBike === 'number' && explicitBike > 0 ? explicitBike : 0;
+  if (!bikeScore) {
+    bikeScore = isLand ? (15 + ((seed + 13) % 35)) : (40 + ((seed + 13) % 50));
+  }
+  bikeScore = Math.min(100, Math.max(1, Math.round(bikeScore)));
+
+  // Location Insight
+  const explicitInsight = d.locationInsight ?? d.location_insight ?? d.LocationInsight ?? d.LocationAnalysis;
+  let locationInsight = explicitInsight;
+
+  if (!locationInsight || typeof locationInsight !== 'string' || !locationInsight.trim()) {
+    const city = d.City || d.city || '';
+    const state = d.StateOrProvince || d.state || 'TX';
+    const subdivision = d.SubdivisionName || d.subdivision || d.Neighborhood || '';
+
+    let locationPart = 'This property';
+    if (subdivision && city) {
+      locationPart = `This property is located in the ${subdivision} neighborhood of ${city}, ${state}.`;
+    } else if (city) {
+      locationPart = `This property is located in ${city}, ${state}.`;
+    } else {
+      locationPart = `This property is situated in ${state}.`;
+    }
+
+    let walkabilityDesc = '';
+    if (score >= 90) {
+      walkabilityDesc = `With a walk score of ${score} (${label.toLowerCase()}), daily errands do not require a car.`;
+    } else if (score >= 70) {
+      walkabilityDesc = `With a walk score of ${score} (${label.toLowerCase()}), most errands can be accomplished on foot.`;
+    } else if (score >= 50) {
+      walkabilityDesc = `With a walk score of ${score} (${label.toLowerCase()}), some errands can be accomplished on foot.`;
+    } else if (score >= 25) {
+      walkabilityDesc = `With a walk score of ${score} (${label.toLowerCase()}), most errands require a car.`;
+    } else {
+      walkabilityDesc = `With a walk score of ${score} (${label.toLowerCase()}), almost all errands require a car.`;
+    }
+
+    let extraDesc = '';
+    if (transitScore >= 60) {
+      extraDesc = ' Public transit options are accessible nearby.';
+    } else if (bikeScore >= 60) {
+      extraDesc = ' The area features convenient bikeability.';
+    }
+
+    locationInsight = `${locationPart} ${walkabilityDesc}${extraDesc}`;
+  }
+
+  return { score, label, transitScore, bikeScore, locationInsight };
 };
 
 /**

@@ -1,10 +1,13 @@
 import { PageHeader } from '@/components/ui/PageHeader';
+import { PremiumFeatureGate } from '@/components/ui/PremiumFeatureGate';
+import { useAddons } from '@/hooks/useAddons';
 import { useAppTheme } from '@/context/ThemeContext';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Slot, usePathname, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import {
+    ActivityIndicator,
     Animated,
     Dimensions,
     Modal,
@@ -46,6 +49,7 @@ export default function PropertyIntelligenceLayout() {
     const router = useRouter();
     const pathname = usePathname();
     const insets = useSafeAreaInsets();
+    const { hasPropertyIntelligence, isLoading: isAddonLoading } = useAddons();
 
     const [drawerOpen, setDrawerOpen] = useState(false);
     const translateX = React.useRef(new Animated.Value(DRAWER_WIDTH)).current;
@@ -99,13 +103,24 @@ export default function PropertyIntelligenceLayout() {
                 <PageHeader
                     title="Property Intelligence"
                     onBack={() => router.back()}
-                    rightIcon="menu"
-                    onRightPress={openDrawer}
+                    rightIcon={hasPropertyIntelligence ? 'menu' : undefined}
+                    onRightPress={hasPropertyIntelligence ? openDrawer : undefined}
                     rightIconColor={colors.textPrimary}
                 />
 
                 <View style={styles.content}>
-                    <Slot />
+                    {isAddonLoading ? (
+                        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                            <ActivityIndicator size="large" color="#00A896" />
+                        </View>
+                    ) : !hasPropertyIntelligence ? (
+                        <PremiumFeatureGate
+                            featureName="Property Intelligence"
+                            addonSlug="property-intelligence"
+                        />
+                    ) : (
+                        <Slot />
+                    )}
                 </View>
             </SafeAreaView>
 

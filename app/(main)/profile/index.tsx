@@ -10,6 +10,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useProfile } from '@/hooks/useProfile';
 import { sendOtp, updateProfile, verifyOtp } from '@/services/authService';
+import { updateTeamBrandingSettings, uploadBrandingAsset } from '@/services/dashboardService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
@@ -58,11 +59,13 @@ type BrandingUploadCardProps = {
   onUpload: () => void;
   onRemove?: () => void;
   uploadLabel?: string;
+  isUploading?: boolean;
 };
 
 function BrandingUploadCard({
   icon, iconColor, iconBg, title, subtitle,
   previewUri, previewLabel, onUpload, onRemove, uploadLabel = 'Upload',
+  isUploading = false,
 }: BrandingUploadCardProps) {
   const { colors } = useAppTheme();
   const bStyles = getBStyles(colors);
@@ -70,10 +73,16 @@ function BrandingUploadCard({
     <View style={bStyles.card}>
       {/* Preview box */}
       <Pressable
-        style={[bStyles.preview, { backgroundColor: iconBg }]}
+        style={[
+          bStyles.preview,
+          { backgroundColor: previewUri ? '#FFFFFF' : iconBg },
+          previewUri ? { borderWidth: 1, borderColor: colors.cardBorder } : undefined,
+        ]}
         onPress={onUpload}
       >
-        {previewUri ? (
+        {isUploading ? (
+          <ActivityIndicator size="small" color={colors.accentTeal} />
+        ) : previewUri ? (
           <Image source={{ uri: previewUri }} style={bStyles.previewImg} resizeMode="contain" />
         ) : (
           <MaterialCommunityIcons name={icon as any} size={28} color={iconColor} />
@@ -86,14 +95,21 @@ function BrandingUploadCard({
         {subtitle ? <Text style={bStyles.cardSub}>{subtitle}</Text> : null}
         <View style={bStyles.actions}>
           <Pressable
-            style={({ pressed }) => [bStyles.uploadBtn, pressed && { opacity: 0.75 }]}
+            style={({ pressed }) => [bStyles.uploadBtn, (pressed || isUploading) && { opacity: 0.75 }]}
             onPress={onUpload}
+            disabled={isUploading}
           >
-            <MaterialCommunityIcons name="upload-outline" size={14} color={colors.accentTeal} />
-            <Text style={bStyles.uploadBtnText}>{uploadLabel}</Text>
+            {isUploading ? (
+              <ActivityIndicator size="small" color={colors.accentTeal} />
+            ) : (
+              <>
+                <MaterialCommunityIcons name="upload-outline" size={14} color={colors.accentTeal} />
+                <Text style={bStyles.uploadBtnText}>{uploadLabel}</Text>
+              </>
+            )}
           </Pressable>
           {onRemove && previewUri && (
-            <Pressable onPress={onRemove}>
+            <Pressable onPress={onRemove} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Text style={bStyles.removeText}>Remove</Text>
             </Pressable>
           )}
@@ -313,6 +329,9 @@ export default function ProfileScreen() {
   // Branding fields
   const [logoUri, setLogoUri] = useState<string | null>(null);
   const [signatureUri, setSignatureUri] = useState<string | null>(null);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const [isUploadingSignature, setIsUploadingSignature] = useState(false);
+  const [isSavingBranding, setIsSavingBranding] = useState(false);
 
   // Security fields
   const [newPassword, setNewPassword] = useState('');
@@ -388,8 +407,59 @@ export default function ProfileScreen() {
       setLicenseNumber(profile.license_number || '');
       setPrimaryMarket(profile.address || '');
       setAvatarUri(profile.image || null);
+
+      const serverLogo = (profile as any)?.logo_url || (profile as any)?.logo || (profile as any)?.company?.logo_url || (profile as any)?.branding?.logo_url || null;
+      setLogoUri(serverLogo);
+
+      const serverSignature = (profile as any)?.signature_url || (profile as any)?.signature || (profile as any)?.email_signature_url || (profile as any)?.branding?.signature_url || null;
+      setSignatureUri(serverSignature);
     }
   }, [profile]);
+
+  // Direct fetch for branding settings to ensure logo_url and signature_image are always loaded fresh
+  useEffect(() => {
+    if (!accessToken) return;
+    let isMounted = true;
+    const fetchDirectBranding = async () => {
+      try {
+        const urls = [
+          'https://zien.ai/api/teams/settings/branding',
+          'https://zien.ai/api/teams/settings/profile',
+        ];
+        for (const url of urls) {
+          const res = await fetch(url, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+              Cookie: `website_access_token=${accessToken}; access_token=${accessToken}`,
+            },
+          });
+          if (res.ok) {
+            const json = await res.json();
+            const brandingData = json.data || json;
+            if (isMounted) {
+              if (brandingData.logo_url !== undefined && brandingData.logo_url !== null) {
+                setLogoUri(brandingData.logo_url);
+              }
+              const sig = brandingData.signature_image || brandingData.signature_url || brandingData.signature;
+              if (sig !== undefined && sig !== null) {
+                setSignatureUri(sig);
+              }
+            }
+            break;
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to fetch direct branding settings:', err);
+      }
+    };
+    fetchDirectBranding();
+    return () => {
+      isMounted = false;
+    };
+  }, [accessToken]);
 
   const accountStatusItems = useMemo(() => [
     { label: 'Email Verified', verified: isEmailVerified },
@@ -416,20 +486,6 @@ export default function ProfileScreen() {
     },
   });
 
-  const handleSave = useCallback(() => {
-    const payload = {
-      first_name: firstName,
-      last_name: lastName,
-      phone: mobilePhone.replace(/[^\d]/g, ''),
-      country_code: '+' + countryCallingCode,
-      license_number: licenseNumber,
-      address: primaryMarket,
-      image: avatarUri,
-    };
-    console.log('📱 [Profile Screen] Save Changes button pressed with payload:', JSON.stringify(payload, null, 2));
-    saveMutation.mutate(payload);
-  }, [firstName, lastName, mobilePhone, countryCallingCode, licenseNumber, primaryMarket, avatarUri, saveMutation]);
-
   const pickImage = useCallback(async (): Promise<string | null> => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
@@ -443,6 +499,143 @@ export default function ProfileScreen() {
     });
     return result.canceled ? null : result.assets[0]?.uri ?? null;
   }, []);
+
+  const handlePickAndUploadLogo = useCallback(async () => {
+    const uri = await pickImage();
+    if (!uri) return;
+    setLogoUri(uri);
+
+    if (accessToken) {
+      setIsUploadingLogo(true);
+      try {
+        const uploadRes = await uploadBrandingAsset(accessToken, uri, 'logo');
+        if (uploadRes?.url) {
+          setLogoUri(uploadRes.url);
+        }
+      } catch (err) {
+        console.warn('Background logo upload warning:', err);
+      } finally {
+        setIsUploadingLogo(false);
+      }
+    }
+  }, [pickImage, accessToken]);
+
+  const handlePickAndUploadSignature = useCallback(async () => {
+    const uri = await pickImage();
+    if (!uri) return;
+    setSignatureUri(uri);
+
+    if (accessToken) {
+      setIsUploadingSignature(true);
+      try {
+        const uploadRes = await uploadBrandingAsset(accessToken, uri, 'signature');
+        if (uploadRes?.url) {
+          setSignatureUri(uploadRes.url);
+        }
+      } catch (err) {
+        console.warn('Background signature upload warning:', err);
+      } finally {
+        setIsUploadingSignature(false);
+      }
+    }
+  }, [pickImage, accessToken]);
+
+  const handleSave = useCallback(async () => {
+    if (!accessToken) return;
+
+    if (activeTab === 'branding') {
+      setIsSavingBranding(true);
+      try {
+        let finalLogoUrl = logoUri;
+        let finalSignatureImage = signatureUri;
+
+        // If logoUri is local file, upload it first
+        if (finalLogoUrl && (finalLogoUrl.startsWith('file:') || finalLogoUrl.startsWith('content:') || finalLogoUrl.startsWith('ph:'))) {
+          try {
+            const up = await uploadBrandingAsset(accessToken, finalLogoUrl, 'logo');
+            if (up?.url) finalLogoUrl = up.url;
+          } catch (e: any) {
+            Alert.alert('Upload Error', 'Failed to upload logo image. Please try again.');
+            setIsSavingBranding(false);
+            return;
+          }
+        }
+
+        // If signatureUri is local file, upload it first
+        if (finalSignatureImage && (finalSignatureImage.startsWith('file:') || finalSignatureImage.startsWith('content:') || finalSignatureImage.startsWith('ph:'))) {
+          try {
+            const up = await uploadBrandingAsset(accessToken, finalSignatureImage, 'signature');
+            if (up?.url) finalSignatureImage = up.url;
+          } catch (e: any) {
+            Alert.alert('Upload Error', 'Failed to upload signature image. Please try again.');
+            setIsSavingBranding(false);
+            return;
+          }
+        }
+
+        const brandingPayload = {
+          logo_url: finalLogoUrl || null,
+          signature_image: finalSignatureImage || null,
+        };
+        console.log('📱 [Profile Screen] Saving branding with PATCH /teams/settings/branding:', JSON.stringify(brandingPayload, null, 2));
+
+        await updateTeamBrandingSettings(accessToken, brandingPayload);
+
+        // Also update local state
+        setLogoUri(brandingPayload.logo_url);
+        setSignatureUri(brandingPayload.signature_image);
+
+        // Update profile in queryClient
+        queryClient.setQueryData(['userProfile', accessToken], (old: any) => {
+          if (!old) return old;
+          return {
+            ...old,
+            logo_url: brandingPayload.logo_url,
+            signature_image: brandingPayload.signature_image,
+            signature_url: brandingPayload.signature_image,
+          };
+        });
+        queryClient.invalidateQueries({ queryKey: ['userProfile'] });
+
+        Alert.alert('Success', 'Profile saved successfully!');
+      } catch (err: any) {
+        console.error('📱 [Profile Screen] Branding save error:', err);
+        Alert.alert('Error', err.message || 'Failed to update branding settings.');
+      } finally {
+        setIsSavingBranding(false);
+      }
+      return;
+    }
+
+    const payload = {
+      first_name: firstName,
+      last_name: lastName,
+      phone: mobilePhone.replace(/[^\d]/g, ''),
+      country_code: '+' + countryCallingCode,
+      license_number: licenseNumber,
+      address: primaryMarket,
+      image: avatarUri,
+      logo_url: logoUri,
+      signature_url: signatureUri,
+      signature_image: signatureUri,
+    };
+    console.log('📱 [Profile Screen] Save Changes button pressed with payload:', JSON.stringify(payload, null, 2));
+    saveMutation.mutate(payload);
+  }, [
+    activeTab,
+    accessToken,
+    logoUri,
+    signatureUri,
+    firstName,
+    lastName,
+    mobilePhone,
+    countryCallingCode,
+    licenseNumber,
+    primaryMarket,
+    avatarUri,
+    saveMutation,
+    queryClient,
+  ]);
 
   const showAvatarOptions = useCallback(() => {
     Alert.alert('Change photo', 'Choose source', [
@@ -718,8 +911,10 @@ export default function ProfileScreen() {
               iconColor={colors.accentTeal}
               iconBg={`${colors.accentTeal}12`}
               title="Logo"
+              subtitle="Max 2MB."
               previewUri={logoUri}
-              onUpload={async () => { const uri = await pickImage(); if (uri) setLogoUri(uri); }}
+              isUploading={isUploadingLogo}
+              onUpload={handlePickAndUploadLogo}
               onRemove={() => setLogoUri(null)}
               uploadLabel="Upload Logo"
             />
@@ -733,7 +928,8 @@ export default function ProfileScreen() {
               title="Email Signature"
               subtitle="Used for document signing and high-priority internal communications."
               previewUri={signatureUri}
-              onUpload={async () => { const uri = await pickImage(); if (uri) setSignatureUri(uri); }}
+              isUploading={isUploadingSignature}
+              onUpload={handlePickAndUploadSignature}
               onRemove={() => setSignatureUri(null)}
               uploadLabel="Upload Signature"
             />
@@ -836,10 +1032,10 @@ export default function ProfileScreen() {
           <Pressable
             style={({ pressed }) => [styles.saveBtn, pressed && { opacity: 0.88 }]}
             onPress={handleSave}
-            disabled={saveMutation.isPending}
+            disabled={saveMutation.isPending || isSavingBranding}
           >
             <LinearGradient colors={colors.brandGradient as any} style={styles.saveBtnGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
-              {saveMutation.isPending ? (
+              {saveMutation.isPending || isSavingBranding ? (
                 <ActivityIndicator size="small" color="#fff" />
               ) : (
                 <>

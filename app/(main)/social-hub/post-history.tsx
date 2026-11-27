@@ -1,7 +1,7 @@
 import { PageHeader } from '@/components/ui/PageHeader';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
-import { getSocialPosts, deleteSocialPost, SocialPost } from '@/services/socialService';
+import { getSocialPosts, deleteSocialPost, getBatchSocialPostMetrics, SocialPost } from '@/services/socialService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { Image } from 'expo-image';
@@ -58,6 +58,138 @@ export interface PostMetricsSummary {
   platforms: PostPlatformMetrics[];
 }
 
+function parseJsonDeep(val: any): any {
+  if (!val) return null;
+  if (typeof val === 'object') return val;
+  if (typeof val === 'string') {
+    let curr = val.trim();
+    for (let i = 0; i < 3; i++) {
+      if ((curr.startsWith('{') && curr.endsWith('}')) || (curr.startsWith('[') && curr.endsWith(']'))) {
+        try {
+          const parsed = JSON.parse(curr);
+          if (typeof parsed === 'object') return parsed;
+          if (typeof parsed === 'string') {
+            curr = parsed.trim();
+          } else {
+            return null;
+          }
+        } catch {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+function toNumberSafe(val: any): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'boolean') return null;
+  if (typeof val === 'number') {
+    return isNaN(val) ? null : val;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim().replace(/,/g, '');
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return isNaN(n) ? null : n;
+  }
+  return null;
+}
+
+function isLikelyLikeKey(key: string): boolean {
+  const k = key.toLowerCase();
+  if (
+    k === 'likes' || k === 'like_count' || k === 'likes_count' || k === 'likecount' ||
+    k === 'likescount' || k === 'like' || k === 'total_likes' || k === 'digg_count' ||
+    k === 'diggcount' || k === 'diggs' || k === 'reactions' || k === 'reaction_count' ||
+    k === 'favorites' || k === 'favorite_count' || k === 'hearts' || k === 'heart_count'
+  ) {
+    return true;
+  }
+  if (
+    (k.includes('like') || k.includes('digg') || k.includes('heart') || k.includes('reaction') || k.includes('favorite')) &&
+    !k.includes('status') && !k.includes('is_') && !k.includes('has_') && !k.includes('can_') &&
+    !k.includes('user_') && !k.includes('dislike') && !k.includes('unlike')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyCommentKey(key: string): boolean {
+  const k = key.toLowerCase();
+  if (
+    k === 'comments' || k === 'comment_count' || k === 'comments_count' || k === 'commentcount' ||
+    k === 'commentscount' || k === 'comment' || k === 'total_comments' || k === 'replies' ||
+    k === 'reply_count' || k === 'replies_count'
+  ) {
+    return true;
+  }
+  if (
+    (k.includes('comment') || k.includes('reply') || k.includes('replies')) &&
+    !k.includes('status') && !k.includes('is_') && !k.includes('has_') && !k.includes('can_') &&
+    !k.includes('user_')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyViewKey(key: string): boolean {
+  const k = key.toLowerCase();
+  if (
+    k === 'views' || k === 'view_count' || k === 'views_count' || k === 'viewcount' ||
+    k === 'viewscount' || k === 'view' || k === 'total_views' || k === 'play_count' ||
+    k === 'playcount' || k === 'plays' || k === 'video_views' || k === 'video_view_count' ||
+    k === 'impressions' || k === 'impression_count' || k === 'reach' || k === 'reach_count' ||
+    k === 'watch_count' || k === 'watches'
+  ) {
+    return true;
+  }
+  if (
+    (k.includes('view') || k.includes('play') || k.includes('impression') || k.includes('reach') || k.includes('watch')) &&
+    !k.includes('status') && !k.includes('is_') && !k.includes('has_') && !k.includes('can_') &&
+    !k.includes('user_') && !k.includes('overview') && !k.includes('preview')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function scanObjectForMetric(raw: any, matcher: (key: string) => boolean, maxDepth: number = 4): number {
+  if (maxDepth <= 0 || !raw) return 0;
+
+  const obj = parseJsonDeep(raw);
+  if (!obj || typeof obj !== 'object') return 0;
+
+  // 1. Direct key match with priority
+  for (const k of Object.keys(obj)) {
+    if (matcher(k)) {
+      const num = toNumberSafe(obj[k]);
+      if (num !== null && num > 0) {
+        return num;
+      }
+    }
+  }
+
+  // 2. Nested objects / arrays search
+  for (const k of Object.keys(obj)) {
+    if (k === 'property' || k === 'user' || k === 'client' || k === 'lead' || k === 'media') continue;
+    const val = obj[k];
+    if (val && (typeof val === 'object' || typeof val === 'string')) {
+      const nested = scanObjectForMetric(val, matcher, maxDepth - 1);
+      if (nested > 0) {
+        return nested;
+      }
+    }
+  }
+
+  return 0;
+}
+
 export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
   if (!post) {
     return { likes: 0, comments: 0, views: 0, platforms: [] };
@@ -68,52 +200,19 @@ export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
   let totalViews = 0;
   const platformList: PostPlatformMetrics[] = [];
 
-  // 1. Direct post properties
-  const directLikes = Number(post.likes ?? post.likes_count ?? post.like_count ?? post.metrics?.likes ?? 0);
-  const directComments = Number(post.comments ?? post.comments_count ?? post.comment_count ?? post.metrics?.comments ?? 0);
-  const directViews = Number(post.views ?? post.views_count ?? post.view_count ?? post.impressions ?? post.reach ?? post.metrics?.views ?? 0);
-
-  // 2. Check post_platforms array
+  // 1. Scan post_platforms array
   if (Array.isArray(post.post_platforms) && post.post_platforms.length > 0) {
     post.post_platforms.forEach((pp: any) => {
       const platName = (
         pp.account?.platform ||
         pp.platform ||
         pp.platform_name ||
-        'FACEBOOK'
+        'TIKTOK'
       ).toUpperCase();
 
-      const pLikes = Number(
-        pp.likes ??
-        pp.likes_count ??
-        pp.like_count ??
-        pp.metrics?.likes ??
-        pp.insights?.likes ??
-        pp.data?.likes ??
-        0
-      );
-
-      const pComments = Number(
-        pp.comments ??
-        pp.comments_count ??
-        pp.comment_count ??
-        pp.metrics?.comments ??
-        pp.insights?.comments ??
-        pp.data?.comments ??
-        0
-      );
-
-      const pViews = Number(
-        pp.views ??
-        pp.views_count ??
-        pp.view_count ??
-        pp.impressions ??
-        pp.reach ??
-        pp.metrics?.views ??
-        pp.insights?.views ??
-        pp.data?.views ??
-        0
-      );
+      const pLikes = scanObjectForMetric(pp, isLikelyLikeKey);
+      const pComments = scanObjectForMetric(pp, isLikelyCommentKey);
+      const pViews = scanObjectForMetric(pp, isLikelyViewKey);
 
       platformList.push({
         platform: platName,
@@ -128,14 +227,24 @@ export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
     });
   }
 
-  // If total from platform array is 0 but direct properties exist
+  // 2. Direct post properties fallback or supplement
+  const directLikes = scanObjectForMetric(post, isLikelyLikeKey);
+  const directComments = scanObjectForMetric(post, isLikelyCommentKey);
+  const directViews = scanObjectForMetric(post, isLikelyViewKey);
+
   if (totalLikes === 0 && directLikes > 0) totalLikes = directLikes;
   if (totalComments === 0 && directComments > 0) totalComments = directComments;
   if (totalViews === 0 && directViews > 0) totalViews = directViews;
 
-  // Fallback platform if list is empty
-  if (platformList.length === 0) {
-    const rawPlat = (post.platform || 'FACEBOOK').toUpperCase();
+  // If platform list had 0 for individual platforms but direct had values, sync them back
+  if (platformList.length > 0) {
+    platformList.forEach(p => {
+      if (p.likes === 0 && totalLikes > 0) p.likes = totalLikes;
+      if (p.comments === 0 && totalComments > 0) p.comments = totalComments;
+      if (p.views === 0 && totalViews > 0) p.views = totalViews;
+    });
+  } else {
+    const rawPlat = (post.platform || 'DIRECT').toUpperCase();
     platformList.push({
       platform: rawPlat,
       likes: totalLikes,
@@ -152,11 +261,57 @@ export function extractPostMetrics(post: SocialPost | any): PostMetricsSummary {
   };
 }
 
+export function resolveMetrics(post: SocialPost, metricsData?: any): PostMetricsSummary {
+  const fallback = extractPostMetrics(post);
+
+  if (!metricsData) {
+    return fallback;
+  }
+
+  // Direct numbers from /solo/social/posts/{id}/metrics (likes, comments, reach/views)
+  const likes = Number(metricsData.likes ?? fallback.likes ?? 0);
+  const comments = Number(metricsData.comments ?? fallback.comments ?? 0);
+  const views = Number(
+    metricsData.views ??
+    metricsData.reach ??
+    metricsData.impressions ??
+    metricsData.shares ??
+    fallback.views ??
+    0
+  );
+
+  // Platform breakdown if present
+  let platformList: PostPlatformMetrics[] = fallback.platforms;
+  if (metricsData.platformBreakdown && typeof metricsData.platformBreakdown === 'object') {
+    const pb = metricsData.platformBreakdown;
+    const pbKeys = Object.keys(pb);
+    if (pbKeys.length > 0) {
+      platformList = pbKeys.map(platKey => {
+        const platData = pb[platKey] || {};
+        return {
+          platform: platKey.toUpperCase(),
+          likes: Number(platData.likes ?? platData.like_count ?? platData.digg_count ?? likes),
+          comments: Number(platData.comments ?? platData.comment_count ?? comments),
+          views: Number(platData.views ?? platData.view_count ?? platData.play_count ?? platData.reach ?? views),
+        };
+      });
+    }
+  }
+
+  return {
+    likes,
+    comments,
+    views,
+    platforms: platformList,
+  };
+}
+
 // ─── Post Detail Modal (Web-Matching Post Preview Modal) ────────────
 function PostDetailModal({
-  post, onClose, onEdit,
+  post, metricsData, onClose, onEdit,
 }: {
   post: SocialPost | null;
+  metricsData?: any;
   onClose: () => void;
   onEdit: (post: SocialPost) => void;
 }) {
@@ -169,7 +324,7 @@ function PostDetailModal({
   const createdAtStr = formatWebDateTime(post.created_at);
   const scheduledAtStr = formatWebDateTime(post.scheduled_at || post.published_at || post.created_at);
 
-  const metrics = extractPostMetrics(post);
+  const metrics = resolveMetrics(post, metricsData);
 
   return (
     <Modal visible={!!post} transparent animationType="slide" onRequestClose={onClose}>
@@ -417,6 +572,7 @@ export default function PostHistoryScreen() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [deleteModalVisible, setDeleteModalVisible] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const { data: posts = [], isLoading, refetch } = useQuery({
     queryKey: ['social-posts-all'],
@@ -426,11 +582,35 @@ export default function PostHistoryScreen() {
     staleTime: 5_000,
   });
 
+  const postIds = useMemo(() => {
+    return posts.map(p => p.id).filter(Boolean);
+  }, [posts]);
+
+  // Fetch metrics per post from /solo/social/posts/{id}/metrics (matching Web)
+  const { data: metricsMap = {}, refetch: refetchMetrics } = useQuery({
+    queryKey: ['social-posts-metrics', postIds],
+    queryFn: () => getBatchSocialPostMetrics(accessToken || '', postIds),
+    enabled: !!accessToken && postIds.length > 0,
+    staleTime: 30_000,
+  });
+
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    await Promise.all([refetch(), refetchMetrics()]);
+    setIsRefreshing(false);
+  };
+
   const filteredPosts = useMemo(() => {
-    return posts.filter(p => {
+    const list = posts.filter(p => {
       const q = searchQuery.toLowerCase().trim();
       if (!q) return true;
       return (p.caption || '').toLowerCase().includes(q);
+    });
+
+    return [...list].sort((a, b) => {
+      const dateA = new Date(a.published_at || a.scheduled_at || a.created_at || 0).getTime();
+      const dateB = new Date(b.published_at || b.scheduled_at || b.created_at || 0).getTime();
+      return dateB - dateA;
     });
   }, [posts, searchQuery]);
 
@@ -491,8 +671,8 @@ export default function PostHistoryScreen() {
 
   const renderPostCard = ({ item }: { item: SocialPost }) => {
     const mediaUrl = item.media?.[0]?.media_url;
-    const dateLabel = item.scheduled_at ? formatDate(item.scheduled_at) : '';
-    const timeLabel = item.scheduled_at ? formatTime(item.scheduled_at) : '';
+    const postDateStr = item.published_at || item.scheduled_at || item.created_at;
+    const dateFormatted = formatWebDateTime(postDateStr);
     const captionSnippet = (item.caption || '').split('\n')[0].trim() || 'Untitled Post';
 
     const platforms = item.post_platforms?.map(p => p.account?.platform?.toLowerCase()).filter(Boolean) || [];
@@ -504,7 +684,7 @@ export default function PostHistoryScreen() {
     const statusBg = isPublished ? 'rgba(16, 185, 129, 0.08)' : isFailed ? 'rgba(239, 68, 68, 0.08)' : `${colors.accentTeal}12`;
 
     const isSelected = selectedIds.includes(item.id);
-    const metrics = extractPostMetrics(item);
+    const metrics = resolveMetrics(item, metricsMap[item.id]);
 
     return (
       <Pressable
@@ -556,7 +736,7 @@ export default function PostHistoryScreen() {
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <MaterialCommunityIcons name="calendar-outline" size={14} color={colors.textMuted} />
-            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textMuted }}>{dateLabel} {timeLabel}</Text>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textMuted }}>{dateFormatted}</Text>
           </View>
 
           <View style={{ 
@@ -782,8 +962,8 @@ export default function PostHistoryScreen() {
               renderItem={renderPostCard}
               contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
               showsVerticalScrollIndicator={false}
-              refreshing={isLoading}
-              onRefresh={refetch}
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
             />
           </Animated.View>
         )}
@@ -791,6 +971,7 @@ export default function PostHistoryScreen() {
         {/* Detail Bottom Sheet Modal */}
         <PostDetailModal
           post={selectedPost}
+          metricsData={selectedPost ? metricsMap[selectedPost.id] : undefined}
           onClose={() => setSelectedPost(null)}
           onEdit={handleEdit}
         />
