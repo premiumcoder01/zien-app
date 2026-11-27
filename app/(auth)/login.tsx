@@ -515,7 +515,7 @@ export default function LoginScreen() {
                     <RNText style={styles.stepDesc}>Activate your 14-day free trial on Apple App Store.</RNText>
                   </View>
                 </View>
-                {/* sdfasdf */}
+
                 <View style={styles.stepRow}>
                   <View style={styles.stepBadge}>
                     <RNText style={styles.stepBadgeText}>2</RNText>
